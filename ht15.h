@@ -492,7 +492,7 @@ static void audio_codec_init(){
 
 }
 
-static inline void _ht_poll_input(ht_state * state){
+static inline void _ht_poll_input(ht_state * ht){
     u32 columns = array_size(button_power_pin);
     u32 rows = array_size(button_sense_pin);
     ifor(c, columns){
@@ -548,6 +548,8 @@ static inline void _ht_poll_input(ht_state * state){
         last_volume = current_volume;
         audio_amp_set_volume(current_volume);
     }
+
+    ht->key_states = key_states;
 }
 
 #define HTUI_EXTERNAL_EXPORT static
@@ -914,15 +916,92 @@ HT15_EXPORT void ht_go_backwards_a_screen(ht_state * ht){
     ht->current_screen +=1;
 }
 
-static inline void _ht_call_current_screen(ht_state * blargle){ blargle->screens[blargle->current_screen](blargle, blargle->screen_states[blargle->current_screen]); }
+static inline void _ht_call_current_screen(ht_state * ht){ 
+    ht->screens[ht->current_screen](ht, ht->screen_states[ht->current_screen]); 
+}
+
+typedef struct{
+    u8 selected_channel;
+    u8 channel_indices[2];
+} home_state;
+
+home_state public_home_state = (home_state){
+    .selected_channel = UINT8_MAX,
+    .channel_indices = {UINT8_MAX, UINT8_MAX}
+};
+
+static void _ht_initalize_home(ht_state * ht, htui_state * ui, void ** p_out_home_state){
+    if(!p_out_home_state) return; 
+    *p_out_home_state = &public_home_state;
+}
 
 /*TODO: make sure this can be a callback on the pico like this*/
-static void _ht_render_home(ht_state * ht, void * home_state){
+static void _ht_render_home(ht_state * ht, htui_state * ui, void * p_home_state){
     /* TODO: display 2 channels here, have the channels render themselves and pass forth and back state like key pressed or enter or whatever so that we can push a screen if needed
      * Channels can be loaded from configured device state, they will load whatever module they are dependent on first.
      * Channels is just a working name until I can figure out what this thing actually is.
      * This could display anythiing from a FM, AM, DMR, M17 channel, to groups, to a DOG COLLOR module with the ability to change levels through the input, or some other programmed application that you want to activate by pressing tx or other keys on the home screen.
      */
+
+    if(!p_home_state) return;
+    home_state * state = (home_state *)p_home_state;
+
+
+    /*channel 0*/ {
+        rect display = (rect){
+            .x = 0,
+            .x2 = ui->width,
+            .y = 50,
+            .y2 = 100,
+        };
+
+        bool8 is_selected = state->selected_channel == 0;
+
+        if(state->channel_indices[0] == UINT8_MAX){
+            /*TODO: display emtpy channel*/
+            continue;
+        } 
+        ht_channel channel = ht->channels[state->channel_indices[0]];
+
+        if(is_selected && ){
+            if(ht->key_states[key_enter] == key_state_pressed){
+                if(!ht_push_screen(ht, channel.configuration, channel.state)){
+                    printf("unable to open configuration for channel %d", state->channel_indices[0]);
+                }
+                return;
+            }
+            /*TODO:rotary encoder for switching through the configured channels list. */
+            /*TODO: ability to goto a screen that lists out channels. */
+        }
+
+        channel->display(ht, is_selected, display, channel.state);
+    }
+    /*channel 1*/ {
+        rect display = (rect){
+            .x = 0,
+            .x2 = ui->width,
+            .y = 100,
+            .y2 = 150,
+        };
+
+        bool8 is_selected = state->selected_channel == 1;
+
+        if(state->channel_indices[1] == UINT8_MAX){
+            /*TODO: display emtpy channel*/
+            continue;
+        } 
+        ht_channel channel = ht->channels[state->channel_indices[1]];
+
+
+        channel->display(ht, is_selected, display, channel.state);
+    }
+}
+
+/* checks for a key state and returns true if it hans't already been handled and sets handled to true.*/
+HT15_EXPORT bool8 ht15_handle_key(ht_state * ht, key_tag key, key_state state){
+    if(ht->key_states_handled[key]) return false;
+    else if(ht->key_states[key] == state) return true;
+    else return false;
 }
 
 HT15_EXPORT bool8 ht15_run(void){
@@ -1025,12 +1104,15 @@ HT15_EXPORT bool8 ht15_run(void){
             if(!htui_end_and_render(&ui_state)){
                 printf("end and render failed.\n");
             }
+            if(ht15_handle_key(&ht, key_back, key_state_pressed)){
+                ht_go_backwards_a_screen(&ht);
+            }
         }
+
 
         rf_transmit(selected_channel_khz*KHZ, true, 25, key_states[key_ptt] == key_state_pressed);
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
-
 
         //control loop timing, track slowest loop time and rolling average for performance monitoring
         loop_start_us = time_us_64()-loop_start_us;

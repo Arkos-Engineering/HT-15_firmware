@@ -29,6 +29,11 @@ typedef struct{
     u32 size;
 } fat_str ;
 
+/*used as a rectangle on the display*/
+typedef struct{
+    u8 x,y,x2,y2;
+} rect;
+
 #define UNUSED __attribute((__unused__))
 
 #define U32_MAX UINT32_MAX
@@ -193,6 +198,14 @@ typedef enum {
 typedef struct ht_state ht_state;
 typedef void (*PFN_display_screen)(ht_state * state, void * user_state);
 
+typedef void (*PFN_display_channel)(ht_state * ht_state, bool8 is_selected, rect display_channel, void * state);
+typedef void (*PFN_display_channel_configuration)(ht_state * ht_state, bool8 is_selected, rect display_channel, void * state);
+typedef struct {
+    void * state;
+    PFN_display_channel display;
+    PFN_display_screen configuration;
+} ht_channel;
+
 /* TODO: all of our ui and other state needs to go here so we can pass it to code that is loaded on startup and runtime. */
 typedef struct ht_state{
     u8 version;
@@ -202,6 +215,14 @@ typedef struct ht_state{
     u8 screen_depth;
     void * screen_states[UINT8_MAX];
     PFN_display_screen screens[UINT8_MAX];
+    key_state key_states[key_max_enum]; 
+    /*represents if a key_press has already been handled by something, this only updates after a key is released. */
+    /*TODO: finish implementing this.*/
+    bool8 key_states_handled[key_max_enum];
+
+    /*channels*/
+    u8 channels_size;
+    ht_channel * channels;
 
 } ht_state;
 
