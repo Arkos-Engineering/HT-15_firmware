@@ -312,107 +312,47 @@ static void _ht_poll_input(ht_state * ht){
 }
 
 
-/* ===== DefCon debug UI mirror for mock verification ===== */
-/* Tiny 5x7 glyphs for 0-9 A-Z a-z . : space and a few symbols */
-static const u8 MOCK_FONT5X7[95][7] = {
-    /* space through ~ — only fill what we need; rest zero */
-};
-/* hand-packed essentials via runtime generator into a 8x8 cell */
-static void mock_plot(int x, int y, int on){
+
+/* ===== DefCon debug UI mirror — match ssd1681_draw_string scaling ===== */
+/* Real driver: FONT_BASIC_SIZE=8, glyph cell = font_size x font_size, advance = font_size.
+ * FONT_8=8, FONT_16=16, FONT_32=32 (see pico_ssd1681.h). */
+
+#include "pico_ssd1681_font_data.h"
+
+#ifndef SSD1681_FONT_8
+#define SSD1681_FONT_8  8
+#define SSD1681_FONT_16 16
+#define SSD1681_FONT_32 32
+#endif
+
+static void mock_plot_ink(int x, int y, int ink){
     if(x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) return;
-    set_bit_at_index(fake_display_pixels, (u32)y * WIDTH + (u32)x, on ? 0 : 1); /* 1=white paper */
+    /* fake_display_pixels: 1 = white paper, 0 = black ink (matches update_fake_display) */
+    set_bit_at_index(fake_display_pixels, (u32)y * WIDTH + (u32)x, ink ? 0 : 1);
 }
-static void mock_draw_char(int x, int y, char c, int scale){
-    /* Very small built-in patterns for digits/letters used by debug UI */
-    static const char *glyphs[128] = {0};
-    static int init = 0;
-    if(!init){
-        init = 1;
-        glyphs[' '] = "00000 00000 00000 00000 00000 00000 00000";
-        glyphs['.'] = "00000 00000 00000 00000 00000 01100 01100";
-        glyphs[':'] = "00000 01100 01100 00000 01100 01100 00000";
-        glyphs['-'] = "00000 00000 00000 11111 00000 00000 00000";
-        glyphs['V'] = "10001 10001 10001 10001 01010 01010 00100";
-        glyphs['T'] = "11111 00100 00100 00100 00100 00100 00100";
-        glyphs['X'] = "10001 10001 01010 00100 01010 10001 10001";
-        glyphs['R'] = "11110 10001 10001 11110 10100 10010 10001";
-        glyphs['H'] = "10001 10001 10001 11111 10001 10001 10001";
-        glyphs['P'] = "11110 10001 10001 11110 10000 10000 10000";
-        glyphs['O'] = "01110 10001 10001 10001 10001 10001 01110";
-        glyphs['A'] = "01110 10001 10001 11111 10001 10001 10001";
-        glyphs['r'] = "00000 00000 01110 10000 10000 10000 10000";
-        glyphs['o'] = "00000 00000 01110 10001 10001 10001 01110";
-        glyphs['t'] = "00100 00100 01110 00100 00100 00100 00010";
-        glyphs['y'] = "00000 00000 10001 10001 01111 00001 01110";
-        glyphs['p'] = "00000 00000 01110 10001 10001 11110 10000";
-        glyphs['e'] = "00000 00000 01110 10001 11111 10000 01110";
-        glyphs['H'] = glyphs['H'];
-        glyphs['0'] = "01110 10001 10011 10101 11001 10001 01110";
-        glyphs['1'] = "00100 01100 00100 00100 00100 00100 01110";
-        glyphs['2'] = "01110 10001 00001 00010 00100 01000 11111";
-        glyphs['3'] = "01110 10001 00001 00110 00001 10001 01110";
-        glyphs['4'] = "00010 00110 01010 10010 11111 00010 00010";
-        glyphs['5'] = "11111 10000 11110 00001 00001 10001 01110";
-        glyphs['6'] = "00110 01000 10000 11110 10001 10001 01110";
-        glyphs['7'] = "11111 00001 00010 00100 01000 01000 01000";
-        glyphs['8'] = "01110 10001 10001 01110 10001 10001 01110";
-        glyphs['9'] = "01110 10001 10001 01111 00001 00010 01100";
-        glyphs['a'] = "00000 00000 01110 00001 01111 10001 01111";
-        glyphs['c'] = "00000 00000 01110 10000 10000 10000 01110";
-        glyphs['d'] = "00001 00001 01111 10001 10001 10001 01111";
-        glyphs['f'] = "00110 01000 01000 11100 01000 01000 01000";
-        glyphs['g'] = "00000 00000 01111 10001 10001 01111 00001";
-        glyphs['h'] = "10000 10000 10110 11001 10001 10001 10001";
-        glyphs['i'] = "00100 00000 01100 00100 00100 00100 01110";
-        glyphs['k'] = "10000 10000 10010 10100 11000 10100 10010";
-        glyphs['l'] = "01100 00100 00100 00100 00100 00100 01110";
-        glyphs['m'] = "00000 00000 11010 10101 10101 10001 10001";
-        glyphs['n'] = "00000 00000 10110 11001 10001 10001 10001";
-        glyphs['s'] = "00000 00000 01111 10000 01110 00001 11110";
-        glyphs['u'] = "00000 00000 10001 10001 10001 10001 01111";
-        glyphs['w'] = "00000 00000 10001 10001 10101 10101 01010";
-        glyphs['S'] = "01111 10000 10000 01110 00001 00001 11110";
-        glyphs['E'] = "11111 10000 10000 11110 10000 10000 11111";
-        glyphs['N'] = "10001 11001 10101 10011 10001 10001 10001";
-        glyphs['G'] = "01110 10001 10000 10111 10001 10001 01110";
-        glyphs['I'] = "01110 00100 00100 00100 00100 00100 01110";
-        glyphs['C'] = "01110 10001 10000 10000 10000 10001 01110";
-        glyphs['M'] = "10001 11011 10101 10001 10001 10001 10001";
-        glyphs['U'] = "10001 10001 10001 10001 10001 10001 01110";
-        glyphs['D'] = "11110 10001 10001 10001 10001 10001 11110";
-        glyphs['F'] = "11111 10000 10000 11110 10000 10000 10000";
-        glyphs['L'] = "10000 10000 10000 10000 10000 10000 11111";
-        glyphs['W'] = "10001 10001 10001 10101 10101 10101 01010";
-        glyphs['B'] = "11110 10001 10001 11110 10001 10001 11110";
-        glyphs['Y'] = "10001 10001 01010 00100 00100 00100 00100";
-        glyphs['/'] = "00001 00010 00100 01000 10000 00000 00000";
-        glyphs['<'] = "00010 00100 01000 10000 01000 00100 00010";
-        glyphs['|'] = "00100 00100 00100 00100 00100 00100 00100";
-        glyphs['!'] = "00100 00100 00100 00100 00100 00000 00100";
-        glyphs[','] = "00000 00000 00000 00000 00100 00100 01000";
-        glyphs['('] = "00010 00100 01000 01000 01000 00100 00010";
-        glyphs[')'] = "01000 00100 00010 00010 00010 00100 01000";
-    }
-    const char *g = glyphs[(unsigned char)c];
-    if(!g) g = glyphs['.'];
-    /* parse 7 rows of 5 bits separated by spaces */
-    int row = 0, col = 0;
-    for(const char *p = g; *p && row < 7; p++){
-        if(*p == ' '){ row++; col = 0; continue; }
-        if(*p == '1'){
-            for(int sy=0; sy<scale; sy++)
-                for(int sx=0; sx<scale; sx++)
-                    mock_plot(x + col*scale + sx, y + row*scale + sy, 1);
+
+/* Pixel-identical scale path to ssd1681_draw_string() */
+static void mock_draw_string_ssd(int x, int y, const char *str, int len, int font_size){
+    if(!str || font_size <= 0) return;
+    if(len < 0) len = (int)strlen(str);
+    for(int i = 0; i < len; i++){
+        unsigned char c = (unsigned char)str[i];
+        if(c > 127) continue;
+        const char *char_bitmap = font_basic_8x8[c];
+        for(int row = 0; row < font_size; row++){
+            for(int col = 0; col < font_size; col++){
+                int src_row = (row * FONT_BASIC_SIZE) / font_size;
+                int src_col = (col * FONT_BASIC_SIZE) / font_size;
+                int ink = (char_bitmap[src_row] & (1 << src_col)) != 0;
+                mock_plot_ink(x + col, y + row, ink);
+            }
         }
-        col++;
-    }
-}
-static void mock_draw_text(int x, int y, const char *s, int scale){
-    if(!s) return;
-    int cx = x;
-    for(; *s; s++){
-        mock_draw_char(cx, y, *s, scale);
-        cx += (5 + 1) * scale;
+        x += font_size;
+        if(x + font_size > WIDTH){
+            x = 0;
+            y += font_size;
+            if(y + font_size > HEIGHT) break;
+        }
     }
 }
 
@@ -421,15 +361,16 @@ void mock_debug_ui_draw(const char *voltage, const char *tx, const char *volume,
                         const char *footer, int full_clean){
     (void)full_clean;
     /* white paper */
-    for(u32 i=0;i<WIDTH*HEIGHT;i++) set_bit_at_index(fake_display_pixels, i, 1);
+    for(u32 i = 0; i < (u32)WIDTH * (u32)HEIGHT; i++) set_bit_at_index(fake_display_pixels, i, 1);
 
-    mock_draw_text(10, 10, voltage, 1);
-    mock_draw_text(84, 10, tx, 1);
-    mock_draw_text(176, 10, volume, 1);
-    mock_draw_text(24, 48, title, 3);
-    mock_draw_text(28, 80, proto, 1);
-    mock_draw_text(44, 130, channel, 2);
-    mock_draw_text(20, 190, footer, 1);
+    /* Exact coordinates + font sizes from ht15.h USE_DEBUG_UI path */
+    mock_draw_string_ssd(10,  10,  voltage, -1, SSD1681_FONT_8);
+    mock_draw_string_ssd(84,  10,  tx,       4, SSD1681_FONT_8);
+    mock_draw_string_ssd(176, 10,  volume,  -1, SSD1681_FONT_8);
+    mock_draw_string_ssd(24,  48,  title,    5, SSD1681_FONT_32);
+    mock_draw_string_ssd(28,  80,  proto,   18, SSD1681_FONT_8);
+    mock_draw_string_ssd(44, 130,  channel, -1, SSD1681_FONT_16);
+    mock_draw_string_ssd(20, 190,  footer,  20, SSD1681_FONT_8);
 
     htui_display_draw_command cmd = {
         .x = 0, .y = 0, .width = WIDTH, .height = HEIGHT,
@@ -439,22 +380,25 @@ void mock_debug_ui_draw(const char *voltage, const char *tx, const char *volume,
     update_fake_display(&cmd);
     show_fake_display();
 
-    /* also dump a PPM snapshot for headless verify */
     {
         FILE *f = fopen("mock_ui_snapshot.ppm", "wb");
         if(f){
-            fprintf(f, "P6\n%d %d\n255\n", WIDTH, HEIGHT);
-            for(int y=0;y<HEIGHT;y++){
-                for(int x=0;x<WIDTH;x++){
-                    int white = test_bit_at_index(fake_display_pixels, y*WIDTH + x);
+            fprintf(f, "P6
+%d %d
+255
+", WIDTH, HEIGHT);
+            for(int y = 0; y < HEIGHT; y++){
+                for(int x = 0; x < WIDTH; x++){
+                    int white = test_bit_at_index(fake_display_pixels, y * WIDTH + x);
                     unsigned char v = white ? 255 : 0;
-                    fputc(v,f); fputc(v,f); fputc(v,f);
+                    fputc(v, f); fputc(v, f); fputc(v, f);
                 }
             }
             fclose(f);
         }
     }
 }
+
 
 #include "ht15.h"
 
