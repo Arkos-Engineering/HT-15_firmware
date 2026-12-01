@@ -2,6 +2,8 @@
 #if !defined(HT15_H)
 #define HT15_H
 
+#define USE_DEBUG_UI 1
+
 #include "definitions.h"
 
 #if defined(__cplusplus)
@@ -25,6 +27,7 @@ HT15_EXPORT bool8 ht15_run(void);
 #if !defined(MOCK_RADIO)
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 #include <pico.h>
 #include <pico/stdlib.h>
@@ -549,7 +552,10 @@ static inline void _ht_poll_input(ht_state * ht){
         audio_amp_set_volume(current_volume);
     }
 
-    ht->key_states = key_states;
+    /* copy polled keys into ht_state (arrays are not assignable) */
+    ifor(k, key_max_enum){
+        ht->key_states[k] = key_states[k];
+    }
 }
 
 #define HTUI_EXTERNAL_EXPORT static
@@ -936,7 +942,8 @@ static void _ht_initalize_home(ht_state * ht, htui_state * ui, void ** p_out_hom
 }
 
 /*TODO: make sure this can be a callback on the pico like this*/
-static void _ht_render_home(ht_state * ht, htui_state * ui, void * p_home_state){
+/* PFN_display_screen is (ht_state*, void*) — no ui arg. Width matches htui_initalize(200,200). */
+static void _ht_render_home(ht_state * ht, void * p_home_state){
     /* TODO: display 2 channels here, have the channels render themselves and pass forth and back state like key pressed or enter or whatever so that we can push a screen if needed
      * Channels can be loaded from configured device state, they will load whatever module they are dependent on first.
      * Channels is just a working name until I can figure out what this thing actually is.
@@ -945,12 +952,12 @@ static void _ht_render_home(ht_state * ht, htui_state * ui, void * p_home_state)
 
     if(!p_home_state) return;
     home_state * state = (home_state *)p_home_state;
-
+    const u16 home_width = 200;
 
     /*channel 0*/ {
         rect display = (rect){
             .x = 0,
-            .x2 = ui->width,
+            .x2 = home_width,
             .y = 50,
             .y2 = 100,
         };
@@ -959,27 +966,29 @@ static void _ht_render_home(ht_state * ht, htui_state * ui, void * p_home_state)
 
         if(state->channel_indices[0] == UINT8_MAX){
             /*TODO: display emtpy channel*/
-            continue;
-        } 
-        ht_channel channel = ht->channels[state->channel_indices[0]];
+        } else if(ht->channels != NULL && state->channel_indices[0] < ht->channels_size){
+            ht_channel channel = ht->channels[state->channel_indices[0]];
 
-        if(is_selected && ){
-            if(ht->key_states[key_enter] == key_state_pressed){
-                if(!ht_push_screen(ht, channel.configuration, channel.state)){
-                    printf("unable to open configuration for channel %d", state->channel_indices[0]);
+            if(is_selected){
+                if(ht->key_states[key_enter] == key_state_pressed){
+                    if(!ht_push_screen(ht, channel.configuration, channel.state)){
+                        printf("unable to open configuration for channel %d", state->channel_indices[0]);
+                    }
+                    return;
                 }
-                return;
+                /*TODO:rotary encoder for switching through the configured channels list. */
+                /*TODO: ability to goto a screen that lists out channels. */
             }
-            /*TODO:rotary encoder for switching through the configured channels list. */
-            /*TODO: ability to goto a screen that lists out channels. */
-        }
 
-        channel->display(ht, is_selected, display, channel.state);
+            if(channel.display){
+                channel.display(ht, is_selected, display, channel.state);
+            }
+        }
     }
     /*channel 1*/ {
         rect display = (rect){
             .x = 0,
-            .x2 = ui->width,
+            .x2 = home_width,
             .y = 100,
             .y2 = 150,
         };
@@ -988,15 +997,15 @@ static void _ht_render_home(ht_state * ht, htui_state * ui, void * p_home_state)
 
         if(state->channel_indices[1] == UINT8_MAX){
             /*TODO: display emtpy channel*/
-            continue;
-        } 
-        ht_channel channel = ht->channels[state->channel_indices[1]];
+        } else if(ht->channels != NULL && state->channel_indices[1] < ht->channels_size){
+            ht_channel channel = ht->channels[state->channel_indices[1]];
 
-
-        channel->display(ht, is_selected, display, channel.state);
+            if(channel.display){
+                channel.display(ht, is_selected, display, channel.state);
+            }
+        }
     }
 }
-
 /* checks for a key state and returns true if it hans't already been handled and sets handled to true.*/
 HT15_EXPORT bool8 ht15_handle_key(ht_state * ht, key_tag key, key_state state){
     if(ht->key_states_handled[key]) return false;
@@ -1032,7 +1041,7 @@ HT15_EXPORT bool8 ht15_run(void){
     htui_initalize(200, 200, &ui_state, NULL);
 
     /* In the future the homescreen can be set through the config.*/
-    ht_push_screen(&ht, &_ht_render_home, NULL);
+    ht_push_screen(&ht, &_ht_render_home, &public_home_state);
 
     while(1){
         _ht_poll_input(&ht);
@@ -1056,59 +1065,79 @@ HT15_EXPORT bool8 ht15_run(void){
 
         if(!(cycle & 0b111111)){
 
-#if defined(USE_DEBUG_UI)
+            /* DefCon-style exclusive UI: debug framebuffer path OR htui — never both.
+             * Drawing both was corrupting the e-ink (garbled TX/vol + black bar). */
+            if(USE_DEBUG_UI){
 
-            u8 voltage_string[6];
-            sprintf(voltage_string, "%.2fV", get_battery_voltage());
+                char voltage_string[8];
+                snprintf(voltage_string, sizeof(voltage_string), "%.2fV", get_battery_voltage());
 
-            u8 channel_string[16];
-            snprintf(channel_string, sizeof(channel_string), "%.3f", (float)selected_channel_khz / 1000.0f);
+                char channel_string[16];
+                snprintf(channel_string, sizeof(channel_string), "%.3f", (float)selected_channel_khz / 1000.0f);
 
-            u8 volume_string[3];
-            snprintf(volume_string, 3, "%02i", current_volume);
+                char volume_string[8];
+                snprintf(volume_string, sizeof(volume_string), "%02u", (unsigned)current_volume);
 
-            u8 *tx_string = rfmodule_state.is_keyed ? "TX  " : "  RX";
+                const char *tx_string = rfmodule_state.is_keyed ? "TX  " : "  RX";
 
-            u8 ht15_string[6] = "HT-15";
-            u8 proto_string[19] = "Prototype Hardware";
-            u8 arkos_string[21] = "ArkosEngineering.com";
+                const char *ht15_string = "HT-15";
+                const char *proto_string = "Prototype Hardware";
+                const char *arkos_string = "ArkosEngineering.com";
 
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 10, 10, voltage_string, 5, 1, SSD1681_FONT_8);
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 84, 10, tx_string, 4, 1, SSD1681_FONT_8);
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 176, 10, volume_string, 2, 1, SSD1681_FONT_8);
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 24, 48, ht15_string, 5, 1, SSD1681_FONT_32);
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 28, 80, proto_string, 18, 1, SSD1681_FONT_8);
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 44, 130, channel_string, 7, 1, SSD1681_FONT_16);
-            ssd1681_draw_string(SSD1681_COLOR_BLACK, 20, 190, arkos_string, 20, 1, SSD1681_FONT_8);
+#if !defined(MOCK_RADIO)
+                /* clear gram each full refresh so partial ghosts/black bars do not stick */
+                if(should_clean_display){
+                    ssd1681_clear(SSD1681_COLOR_BLACK); /* white paper / clear black plane */
+                }
 
-            if(should_clean_display){
-                should_clean_display = ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_FULL)? 0 : 1;
-            } else {
-                ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_PARTIAL);
-            }
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 10, 10, voltage_string, (uint16_t)strlen(voltage_string), 1, SSD1681_FONT_8);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 84, 10, tx_string, 4, 1, SSD1681_FONT_8);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 176, 10, volume_string, (uint16_t)strlen(volume_string), 1, SSD1681_FONT_8);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 24, 48, ht15_string, 5, 1, SSD1681_FONT_32);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 28, 80, proto_string, 18, 1, SSD1681_FONT_8);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 44, 130, channel_string, (uint16_t)strlen(channel_string), 1, SSD1681_FONT_16);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 20, 190, arkos_string, 20, 1, SSD1681_FONT_8);
+
+                if(should_clean_display){
+                    should_clean_display = ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_FULL)? 0 : 1;
+                } else {
+                    ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_PARTIAL);
+                }
+#else
+                /* mock_radio path: same layout via mock_debug_ui_draw() */
+                mock_debug_ui_draw(voltage_string, tx_string, volume_string, ht15_string, proto_string, channel_string, arkos_string, should_clean_display);
+                should_clean_display = 0;
 #endif
-            // printf("trying to display settings\n");
+            } else {
+#if !defined(MOCK_RADIO)
+                if(should_clean_display){
+                    ssd1681_wait_busy();
+                    should_clean_display = ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_FULL)? 0 : 1;
+                }
+                char voltage_string[8];
+                snprintf(voltage_string, sizeof(voltage_string), "%.2fV", get_battery_voltage());
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 130, 10, voltage_string, (uint16_t)strlen(voltage_string), 1, SSD1681_FONT_8);
+                char volume_string[10];
+                u16 written = (u16)snprintf(volume_string, sizeof(volume_string), "%-u", (unsigned)current_volume);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 180, 10, volume_string, written, 1, SSD1681_FONT_8);
+#endif
+                htui_area_info main_area_info = { .type = htui_area_type_vertical, };
+                htui_begin_area(&ui_state, &main_area_info);
+                    if(htui_button(&ui_state, &settings_button_id, "settings") == htui_component_state_pressed){
+                        in_settings = true;
+                    }
+                htui_end(&ui_state);
 
-            htui_area_info main_area_info = { .type = htui_area_type_vertical, };
+                _ht_call_current_screen(&ht);
 
-            /* Information Bar Area */ htui_begin_area(&ui_state, &main_area_info);
-                htui_text(&ui_state, &info_id, 140, 10, htui_size_small, "%.2fV", get_battery_voltage());
-                htui_text(&ui_state, &info_id, 100, 10, htui_size_small, "%02i", current_volume);
-                htui_text(&ui_state, &info_id, 70, 10, htui_size_small, rfmodule_state.is_keyed ? "RX" : "TX");
-            htui_end(&ui_state);
-
-            htui_area_info screen_area_info = { .type = htui_area_type_horizontal, };
-
-            _ht_call_current_screen(&ht);
-
-            if(!htui_end_and_render(&ui_state)){
-                printf("end and render failed.\n");
-            }
-            if(ht15_handle_key(&ht, key_back, key_state_pressed)){
-                ht_go_backwards_a_screen(&ht);
+                if(!htui_end_and_render(&ui_state)){
+                    printf("end and render failed.\n");
+                }
+                if(ht15_handle_key(&ht, key_back, key_state_pressed)){
+                    ht_go_backwards_a_screen(&ht);
+                }
             }
         }
-
 
         rf_transmit(selected_channel_khz*KHZ, true, 25, key_states[key_ptt] == key_state_pressed);
         gpio_put(pin_led_status, led_status_value);
