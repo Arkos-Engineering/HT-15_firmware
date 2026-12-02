@@ -57,6 +57,9 @@ HT15_EXPORT bool8 ht15_run(void);
 #define RFMODULE_2M70CM_IMPLEMENTATION
 #include "pico_rfmodule_2M70CM.h"
 
+#define PICO_MX25L25645_IMPLEMENTATION
+#include "pico_mx25l25645.h"
+
 #include "quadrature_encoder.pio.h"
 
 #define PICO_I2S_MIC_IMPLEMENTATION
@@ -93,6 +96,17 @@ rfmodule_2m70cm_state_t rfmodule_state = {
     },
 };
 
+mx25_state_t extflash_state = {
+    .config = {
+        .spi_port     = spi1,
+        .spi_pin_mosi = pin_spi1_sdi,  /* same as display */
+        .spi_pin_miso = pin_spi1_sdo,
+        .spi_pin_sck  = pin_spi1_clk,
+        .spi_pin_cs   = pin_flash_cs,
+        .spi_baudrate = SPI1_BAUD,
+        .spi_shared   = true,          /* SPI1 already used by display/SD */
+    },
+};
 
 const u8 button_sense_pin[] = {pin_buttonmatrix_0, pin_buttonmatrix_1, pin_buttonmatrix_2, pin_buttonmatrix_3, pin_buttonmatrix_4, pin_buttonmatrix_5};
 const u8 button_power_pin[] = {pin_buttonmatrix_a, pin_buttonmatrix_b, pin_buttonmatrix_c, pin_buttonmatrix_d};
@@ -285,12 +299,26 @@ static void sd_init(){
     }
     return 1; */
 }
+static void flash_init(){
+mx25_error_t err = mx25_init(&extflash_state);
+if(err == MX25_ERROR_SUCCESS || err == MX25_ERROR_ID_MISMATCH){
+    printf("flash JEDEC %02X %02X %02X  cap=%lu\n",
+           extflash_state.manufacturer_id,
+           extflash_state.memory_type,
+           extflash_state.memory_density,
+           (unsigned long)extflash_state.capacity_bytes);
+}else{
+    printf("flash init failed: %d\n", (int)err);
+}
+
+
+}
 
 static void display_init(){
     ssd1681_config_t display_config;
     ssd1681_get_default_config_3wire(&display_config);
     display_config.spi_port = 1;
-    display_config.spi_baudrate = 20 * MHZ;
+    display_config.spi_baudrate = SPI1_BAUD;
     display_config.spi_mode = SSD1681_SPI_3WIRE;
     display_config.pin_mosi = pin_spi1_sdi;
     display_config.pin_sck = pin_spi1_clk;
@@ -894,22 +922,23 @@ void ht15_run_realtime_core(void){
 
 }
 
-HT15_EXPORT bool8 ht_push_screen(ht_state * ht, PFN_display_screen screen, void * state){
-    if(screen == NULL) return false;
+HT15_EXPORT bool8 ht_push_screen(ht_state* ht, PFN_display_screen screen,
+                                 void* state) {
+  if (screen == NULL) return false;
 
-    if(ht->screen_depth == 0){
-        ht->screens[ht->screen_depth] = screen;
-        ht->screen_states[ht->screen_depth] = state;
-    }else{
-        if(ht->current_screen+2 > UINT8_MAX) return false;
-        ht->screen_depth = ht->current_screen+1;
-        ht->screens[ht->screen_depth] = screen;
-        ht->screen_states[ht->screen_depth] = state;
-        ht->current_screen += 1;
-    }
+  if (ht->screen_depth == 0) {
+    ht->screens[ht->screen_depth] = screen;
+    ht->screen_states[ht->screen_depth] = state;
+  } else {
+    if (ht->current_screen + 2 > UINT8_MAX) return false;
+    ht->screen_depth = ht->current_screen + 1;
+    ht->screens[ht->screen_depth] = screen;
+    ht->screen_states[ht->screen_depth] = state;
+    ht->current_screen += 1;
+  }
 
-    ht->screen_depth += 1;
-    return true;
+  ht->screen_depth += 1;
+  return true;
 }
 
 HT15_EXPORT void ht_go_forwards_a_screen(ht_state * ht){
@@ -1026,10 +1055,6 @@ HT15_EXPORT bool8 ht15_run(void){
     mutex_init(&rfmodule_mutex);
     multicore_launch_core1(ht15_run_realtime_core);
 
-    u64 loop_time_target_us = 10000; //target loop time of 10ms
-    u16 slowest_loop_time_us = 0;
-    float rolling_average_loop_time_us = 0.0f;
-    u64 loop_start_us = time_us_64();
 
 
     htui_state ui_state;
@@ -1043,6 +1068,10 @@ HT15_EXPORT bool8 ht15_run(void){
     /* In the future the homescreen can be set through the config.*/
     ht_push_screen(&ht, &_ht_render_home, &public_home_state);
 
+    u64 loop_time_target_us = 10000; //target loop time of 10ms
+    u16 slowest_loop_time_us = 0;
+    float rolling_average_loop_time_us = 0.0f;
+    u64 loop_start_us = time_us_64();
     while(1){
         _ht_poll_input(&ht);
 

@@ -50,11 +50,12 @@ typedef struct{
 
 #define PROCESSOR_CLOCK_MHZ 150
 
+#define SPI1_BAUD 20*MHZ
+
 //I2C addresses
 #define audioamp_i2c_address 0b0011000
 
 //PIO assignments, PIO block and state machine
-
 #define I2S_MIC_PIO pio0
 #define I2S_MIC_SM 0
 #define I2S_CODEC_PIO pio0
