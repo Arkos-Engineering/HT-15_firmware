@@ -290,6 +290,11 @@ static void _mx25_set_cs(mx25_state_t *dev, bool8 high){
  * @brief Assert CS (start transaction).
  */
 static void _mx25_select(mx25_state_t *dev){
+    /* Shared SPI1 with 3-wire e-ink (9-bit). Claim 8-bit before every xfer. */
+    spi_set_format(dev->config.spi_port, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
+    if(dev->config.spi_baudrate && spi_get_baudrate(dev->config.spi_port) != dev->config.spi_baudrate){
+        spi_set_baudrate(dev->config.spi_port, dev->config.spi_baudrate);
+    }
     _mx25_set_cs(dev, 0);
 }
 
@@ -421,9 +426,9 @@ mx25_error_t mx25_read_jedec_id(mx25_state_t *dev, u8 *manufacturer, u8 *type, u
     dev->manufacturer_id = id[0];
     dev->memory_type = id[1];
     dev->memory_density = id[2];
-    /* density byte N means 2^N bits for Macronix serial NOR JEDEC */
-    if(id[2] >= 16 && id[2] <= 32){
-        dev->capacity_bytes = 1u << (id[2] - 3); /* bits -> bytes: 2^(N-3) */
+    /* JEDEC density byte N is log2(capacity_bytes) (Macronix/Winbond-style; 0x19 -> 32MiB). */
+    if(id[2] >= 0x14 && id[2] <= 0x1C){
+        dev->capacity_bytes = 1u << id[2];
     }else{
         dev->capacity_bytes = 0;
     }
@@ -462,13 +467,10 @@ mx25_error_t mx25_init(mx25_state_t *dev){
     if(!dev) return MX25_ERROR_INVALID_PARAM;
     if(!dev->config.spi_port) return MX25_ERROR_INVALID_PARAM;
 
-    /* init SPI if not shared, otherwise assume it is already initialized and configured correctly */
+    /* init SPI peripheral if not shared; always mux data pins (display path often skips MISO) */
     if(!dev->config.spi_shared){
         spi_init(dev->config.spi_port, dev->config.spi_baudrate ? dev->config.spi_baudrate : (8 * MHZ));
         spi_set_format(dev->config.spi_port, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
-        gpio_set_function(dev->config.spi_pin_mosi, GPIO_FUNC_SPI);
-        gpio_set_function(dev->config.spi_pin_miso, GPIO_FUNC_SPI);
-        gpio_set_function(dev->config.spi_pin_sck,  GPIO_FUNC_SPI);
     }else if(dev->config.spi_baudrate){
         /* shared bus: only adjust baud if caller asked for a specific rate */
         if(spi_get_baudrate(dev->config.spi_port) != dev->config.spi_baudrate){
@@ -476,6 +478,10 @@ mx25_error_t mx25_init(mx25_state_t *dev){
         }
         spi_set_format(dev->config.spi_port, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
     }
+    /* MOSI/MISO/SCK: required even when spi_shared. HT-15 display init only sets MOSI+SCK. */
+    gpio_set_function(dev->config.spi_pin_mosi, GPIO_FUNC_SPI);
+    gpio_set_function(dev->config.spi_pin_miso, GPIO_FUNC_SPI);
+    gpio_set_function(dev->config.spi_pin_sck,  GPIO_FUNC_SPI);
 
     gpio_init(dev->config.spi_pin_cs);
     gpio_set_dir(dev->config.spi_pin_cs, GPIO_OUT);

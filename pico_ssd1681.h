@@ -326,6 +326,9 @@ static void ssd1681_write_cmd(uint8_t cmd)
     } else {
         gpio_put(g_ssd1681.config.pin_dc, 0);  /* D/C = 0 (command) */
     }
+
+    /* Shared SPI1: MX25/SD leave 8-bit mode; e-ink 3-wire needs 9-bit. */
+    ssd1681_set_spi_mode_and_clk(&g_ssd1681.config);
     
     gpio_put(g_ssd1681.config.pin_cs, 0);  /* CS = 0 */
     sleep_us(1);
@@ -342,6 +345,8 @@ static void ssd1681_write_data(uint8_t data)
     } else {
         gpio_put(g_ssd1681.config.pin_dc, 1);  /* D/C = 1 (data) */
     }
+
+    ssd1681_set_spi_mode_and_clk(&g_ssd1681.config);
     
     gpio_put(g_ssd1681.config.pin_cs, 0);
     sleep_us(1);
@@ -358,6 +363,8 @@ static void ssd1681_write_data_buf(const uint8_t *data, uint16_t len)
     } else {
         gpio_put(g_ssd1681.config.pin_dc, 1);
     }
+
+    ssd1681_set_spi_mode_and_clk(&g_ssd1681.config);
     
     gpio_put(g_ssd1681.config.pin_cs, 0);
     sleep_us(1);
