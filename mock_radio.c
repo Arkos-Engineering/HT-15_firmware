@@ -48,7 +48,23 @@ rfmodule_error_code_t rfmodule_2m70cm_set_modulation(rfmodule_2m70cm_state_t *de
 float rfmodule_2m70cm_set_symbol_rate_sps(rfmodule_2m70cm_state_t *dev, float rate_sps){return 0;}
 u8 rfmodule_2m70cm_set_upsampler(rfmodule_2m70cm_state_t *dev, u8 factor){return 0;}
 bool8 rfmodule_2m70cm_set_frequency(rfmodule_2m70cm_state_t *dev, u32 frequency_hz){return 0;}
-u32 rfmodule_2m70cm_set_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){return 0;}
+u32 rfmodule_2m70cm_set_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){return bandwidth_hz;}
+u32 rfmodule_2m70cm_set_rx_chan_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){
+    if(dev){ dev->current_rx_chan_bw_hz = bandwidth_hz; }
+    return bandwidth_hz;
+}
+void rfmodule_2m70cm_configure_rx_agc(UNUSED rfmodule_2m70cm_state_t *dev){}
+void rfmodule_2m70cm_set_rssi_offset(rfmodule_2m70cm_state_t *dev, i8 offset_db){
+    if(dev){ dev->rssi_offset_db = offset_db; }
+}
+i8 rfmodule_2m70cm_read_rssi_dbm(UNUSED rfmodule_2m70cm_state_t *dev, f32 *out_dbm){
+    if(out_dbm){ *out_dbm = -120.0f; }
+    return 0;
+}
+i8 rfmodule_2m70cm_read_rssi_dbm_averaged(UNUSED rfmodule_2m70cm_state_t *dev, UNUSED u8 n, f32 *out_dbm){
+    if(out_dbm){ *out_dbm = -120.0f; }
+    return 0;
+}
 i8 rfmodule_2m70cm_get_rx_data_raw(rfmodule_2m70cm_state_t *dev){return 0;}
 rfmodule_error_code_t rfmodule_2m70cm_set_tx(rfmodule_2m70cm_state_t *dev, bool8 state){return 0;}
 rfmodule_error_code_t rfmodule_2m70cm_set_rx(rfmodule_2m70cm_state_t *dev, bool8 state){return 0;}

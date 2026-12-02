@@ -227,7 +227,7 @@ static void rf_init(){
         rfmodule_2m70cm_set_modulation(&rfmodule_state, RFMODULE_MODULATION_FM);
         printf("symbol rate set to: %fsps\n", rfmodule_2m70cm_set_symbol_rate_sps(&rfmodule_state, AUDIO_SAMPLE_RATE));
         printf("upsampler set to: %i\n", rfmodule_2m70cm_set_upsampler(&rfmodule_state, 64));
-        rfmodule_2m70cm_set_bw(&rfmodule_state, (u32)(10*KHZ)); /* ~25 kHz CFM FS: LO/noise less likely to rail soft word */
+        rfmodule_2m70cm_set_bw(&rfmodule_state, (u32)(10*KHZ)); /* FM channel 10 kHz → RX CHAN_BW follows; CFM peak dev ~5 kHz */
         /* Re-assert CFM_DATA_EN after upsampler/bw touch MDMCFG2/MODCFG */
         { u8 m2 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2);
           rfmodule_2m70cm_write_register(&rfmodule_state, CC1200_REG_MDMCFG2, (u8)(m2 | 0x01)); }
@@ -236,14 +236,15 @@ static void rf_init(){
         rfmodule_2m70cm_set_frequency(&rfmodule_state, selected_channel_khz * KHZ);
         rfmodule_2m70cm_set_rx(&rfmodule_state, true);
         printf("RF module initialized successfully! (RX @ %lu kHz)\n", (unsigned long)selected_channel_khz);
-        printf("FM regs MDMCFG2=%02X MDMCFG0=%02X MODCFG=%02X PKT_CFG2=%02X PKT_CFG0=%02X CHAN_BW=%02X DEV_M=%02X\n",
+        printf("FM regs MDMCFG2=%02X MDMCFG0=%02X MODCFG=%02X PKT_CFG2=%02X PKT_CFG0=%02X CHAN_BW=%02X DEV_M=%02X rxBW=%lu Hz\n",
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2),
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG0),
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MODCFG_DEV_E),
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_PKT_CFG2),
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_PKT_CFG0),
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_CHAN_BW),
-            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_DEVIATION_M));
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_DEVIATION_M),
+            (unsigned long)rfmodule_state.current_rx_chan_bw_hz);
         printf("FM FOC=%02X MARC=%02X MDMCFG2=%02X\n",
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_FREQOFF_CFG),
             rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MARCSTATE),
@@ -1036,30 +1037,40 @@ void ht15_run_realtime_core(void){
                 ht15_i2s_codec_io_put_one_sample_raw_blocking(rx_audio_sample); //R
                 if(++rx_cfm_log_div >= (u32)realtime_loop_rate_hz){
                     rx_cfm_log_div = 0;
-                                        u8 marc=0, rssi1=0, rssi0=0, m2=0, m0=0;
+                    u8 marc=0, rssi1=0, rssi0=0, m2=0, m0=0, chan_bw=0, agc_adj=0;
+                    f32 rssi_dbm_f = -128.0f;
+                    i8 rssi_ok = -1;
+                    i8 rssi_off = rfmodule_state.rssi_offset_db;
                     if(mutex_enter_timeout_ms(&rfmodule_mutex, 5)){
-                        marc  = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MARCSTATE);
+                        /* VALID-gated; dBm = (int8)RSSI1 + offset; GAIN_ADJUST=0. */
+                        rssi_ok = rfmodule_2m70cm_read_rssi_dbm(&rfmodule_state, &rssi_dbm_f);
+                        rssi_off = rfmodule_state.rssi_offset_db;
                         rssi1 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_RSSI1);
                         rssi0 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_RSSI0);
+                        marc  = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MARCSTATE);
                         m2    = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2);
                         m0    = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG0);
+                        chan_bw = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_CHAN_BW);
+                        agc_adj = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN_ADJUST);
                         mutex_exit(&rfmodule_mutex);
                     }
-                                                                                                                        /* SWRU346: dBm = (int8)RSSI1 + offset; offset=-99 (TI EM example).
-                     * CS_THR is vs raw (uncompensated). Idle CS stuck => thr was too low. */
-                    const i16 kRssiOffset = -99;
                     i8  rssi_raw = (i8)rssi1;
-                    i16 rssi_dbm = (i16)rssi_raw + kRssiOffset;
                     u8  rssi_valid = (u8)(rssi0 & 0x01u);
                     u8  cs         = (u8)((rssi0 >> 2) & 0x01u);
-                    if(rssi_raw == (i8)-128) rssi_dbm = -128;
-                    u8  agc_g3 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN3);
-                    u8  agc_g2 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN2);
-                    printf("CFM peak=%ld avg=%ld last=%d RSSI=%d dBm (raw=%d off=%d v=%u cs=%u g=%02X%02X) MARC=%02X M2=%02X M0=%02X\n",
+                    i16 rssi_dbm_i = (rssi_ok == 0) ? (i16)((i16)rssi_raw + (i16)rssi_off) : (i16)-128;
+                    u8  agc_g3 = 0, agc_g2 = 0;
+                    if(mutex_enter_timeout_ms(&rfmodule_mutex, 5)){
+                        agc_g3 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN3);
+                        agc_g2 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN2);
+                        mutex_exit(&rfmodule_mutex);
+                    }
+                    printf("CFM peak=%ld avg=%ld last=%d RSSI=%d dBm (raw=%d off=%d adj=%d v=%u cs=%u ok=%d CBW=%02X g=%02X%02X) MARC=%02X M2=%02X M0=%02X\n",
                         (long)rx_cfm_abs_peak, (long)(rx_cfm_sum_abs/(i32)realtime_loop_rate_hz), (int)rx_cfm_last,
-                        (int)rssi_dbm, (int)rssi_raw, (int)kRssiOffset,
-                        (unsigned)rssi_valid, (unsigned)cs, (unsigned)agc_g3, (unsigned)agc_g2,
+                        (int)rssi_dbm_i, (int)rssi_raw, (int)rssi_off, (int)(i8)agc_adj,
+                        (unsigned)rssi_valid, (unsigned)cs, (int)rssi_ok, (unsigned)chan_bw,
+                        (unsigned)agc_g3, (unsigned)agc_g2,
                         (unsigned)marc, (unsigned)m2, (unsigned)m0);
+
                     rx_cfm_sum_abs = 0;
                 }
             }
