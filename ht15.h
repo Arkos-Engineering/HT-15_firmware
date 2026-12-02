@@ -227,8 +227,27 @@ static void rf_init(){
         rfmodule_2m70cm_set_modulation(&rfmodule_state, RFMODULE_MODULATION_FM);
         printf("symbol rate set to: %fsps\n", rfmodule_2m70cm_set_symbol_rate_sps(&rfmodule_state, AUDIO_SAMPLE_RATE));
         printf("upsampler set to: %i\n", rfmodule_2m70cm_set_upsampler(&rfmodule_state, 64));
-        rfmodule_2m70cm_set_bw(&rfmodule_state, (u32)(25*KHZ));
-        printf("RF module initialized successfully!\n");
+        rfmodule_2m70cm_set_bw(&rfmodule_state, (u32)(10*KHZ)); /* ~25 kHz CFM FS: LO/noise less likely to rail soft word */
+        /* Re-assert CFM_DATA_EN after upsampler/bw touch MDMCFG2/MODCFG */
+        { u8 m2 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2);
+          rfmodule_2m70cm_write_register(&rfmodule_state, CC1200_REG_MDMCFG2, (u8)(m2 | 0x01)); }
+        /* Bring-up RX immediately — CFM_RX_DATA_OUT stays ~0 if not in SRX. */
+        rfmodule_2m70cm_set_power_mode(&rfmodule_state, RFMODULE_2M70CM_POWER_MODE_RX_ONLY);
+        rfmodule_2m70cm_set_frequency(&rfmodule_state, selected_channel_khz * KHZ);
+        rfmodule_2m70cm_set_rx(&rfmodule_state, true);
+        printf("RF module initialized successfully! (RX @ %lu kHz)\n", (unsigned long)selected_channel_khz);
+        printf("FM regs MDMCFG2=%02X MDMCFG0=%02X MODCFG=%02X PKT_CFG2=%02X PKT_CFG0=%02X CHAN_BW=%02X DEV_M=%02X\n",
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG0),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MODCFG_DEV_E),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_PKT_CFG2),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_PKT_CFG0),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_CHAN_BW),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_DEVIATION_M));
+        printf("FM FOC=%02X MARC=%02X MDMCFG2=%02X\n",
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_FREQOFF_CFG),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MARCSTATE),
+            rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2));
     }
 }
 
@@ -307,9 +326,17 @@ static void sd_init(){
 /* SPI1 is shared: display sets MOSI+SCK only. Flash reads need MISO too. */
 
 static void spi1_ensure_pins(void){
+    /* Shared bus: display_init normally spi_init's SPI1. If display is skipped, flash still needs the controller. */
+    static bool8 spi1_started = 0;
+    if(!spi1_started){
+        spi_init(spi1, SPI1_BAUD);
+        spi_set_format(spi1, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
+        spi1_started = 1;
+    }
     gpio_set_function(pin_spi1_sdi, GPIO_FUNC_SPI); /* MOSI = GPIO11 = DISPLAY_SDI / flash SI */
     gpio_set_function(pin_spi1_sdo, GPIO_FUNC_SPI); /* MISO = GPIO12 = FLASH_SDO */
     gpio_set_function(pin_spi1_clk, GPIO_FUNC_SPI); /* SCK  = GPIO10 */
+
     /* keep unused CS high so nothing else drives the bus */
     gpio_init(pin_display_cs);
     gpio_set_dir(pin_display_cs, GPIO_OUT);
@@ -815,7 +842,7 @@ HT15_EXPORT bool8 ht15_initalize(void){
     // gpio_set_function(pin_spi1_clk, GPIO_FUNC_SPI);
     /*TODO: all display stuff goes on another thread*/
     printf("initalize display\n");
-    // display_init();
+    display_init();
     printf("initalize encoder\n");
     encoder_init();
     printf("initalize rf\n");
@@ -826,6 +853,7 @@ HT15_EXPORT bool8 ht15_initalize(void){
     mic_init(AUDIO_MIC_OVERSAMPLING_RATIO*AUDIO_SAMPLE_RATE);
     printf("initalize onboard flash\n");
     flash_init();
+    flash_test(); /* one-shot before UI; do not run inside draw loop */
     // printf("initalize sd\n");
     /* SD card needs to init before anything else because it starts in SD mode and needs to be switched to SPI mode before the display can be used, which shares the same SPI bus */
     // sd_init();
@@ -883,9 +911,18 @@ void ht15_run_realtime_core(void){
     f32 mic_autogain_tracker_fast = 1.0f;
     i32 mic_oversample_buffer[AUDIO_MIC_OVERSAMPLING_RATIO];
     i32 tx_audio_sample = 0;
-    u16 speaker_highpass_cutoff_hz = 10;
+    /* NBFM audio: CFM soft bits are noisy; filter before full-scale expand. No AGC. */
+    /* RX CFM -> PCM: FS map, light filters, no AGC (user). */
+    u16 speaker_highpass_cutoff_hz = 50;
+    u16 speaker_lowpass_cutoff_hz = 3000;
     f32 speaker_highpass_tracker = 0.0f;
-    f32 speaker_lowpass_tracker = speaker_highpass_tracker;
+    f32 speaker_lowpass_tracker = 0.0f;
+    f32 speaker_lowpass2_tracker = 0.0f;
+    f32 rx_cfm_lpf_tracker = 0.0f;
+    i8 rx_cfm_last = 0;
+    i32 rx_cfm_abs_peak = 0;
+    i32 rx_cfm_sum_abs = 0;
+    u32 rx_cfm_log_div = 0;
     i32 speaker_oversample_buffer[AUDIO_CODEC_OVERSAMPLING_RATIO];
     i32 rx_audio_sample = 0;
     u64 realtime_cycle_count = 0;
@@ -965,21 +1002,66 @@ void ht15_run_realtime_core(void){
             }
             // printf("RF Module Keyed");
             if(mutex_try_enter(&rfmodule_mutex, 0)){
-                //do autogain on signal path so far; should be only mic data
-                rfmodule_2m70cm_set_tx_data_raw(&rfmodule_state, tx_audio_sample/33554432); // transmit (and shrink sample_to_transmit from 32 to 7 bits)
+                /* Map PCM into CFM s8 ~[-64,+63]. Old /33554432 after INT32_MAX/25 clamp → ±2 (near-CW). */
+                i32 cfm = tx_audio_sample / ((i32)(INT32_MAX / 63));
+                if(cfm > 63) cfm = 63;
+                if(cfm < -64) cfm = -64;
+                rfmodule_2m70cm_set_tx_data_raw(&rfmodule_state, (u8)(i8)cfm);
                 mutex_exit(&rfmodule_mutex);
             }
         } else{ //rx
-            // TODO implement DMA with configurable block size/sample rate/oversampling - Ben 04/14/2026
+            // TODO: DMA + CLKEN_CFM (IOCFG=29) to sync SPI reads to symbol rate
             for(i8 i=0; i<AUDIO_CODEC_OVERSAMPLING_RATIO; i++){
-                // rx_audio_sample = audio_toolkit_generate_tone_i32(1000, time_us_64());
-                 rx_audio_sample = rfmodule_2m70cm_get_rx_data_raw(&rfmodule_state)*33554432; // sample RF and convert from 7 to 32 bit
-                 printf("recieved audio: %i\n", rx_audio_sample);
-                //  rx_audio_sample = 0;
-                //  printf("modulation: %i\n", rfmodule_state.current_modulation);
-                // rx_audio_sample = audio_toolkit_highpass_filter_i32(&speaker_highpass_tracker, rx_audio_sample, speaker_highpass_cutoff_hz, realtime_loop_rate_hz); // remove low end to block DC and hopefully remove any clicks
+                i8 cfm = rx_cfm_last;
+                if(mutex_enter_timeout_ms(&rfmodule_mutex, 5)){
+                    cfm = rfmodule_2m70cm_get_rx_data_raw(&rfmodule_state);
+                    rx_cfm_last = cfm;
+                    mutex_exit(&rfmodule_mutex);
+                }
+                {
+                    i32 a = (cfm < 0) ? -(i32)cfm : (i32)cfm;
+                    if(a > rx_cfm_abs_peak) rx_cfm_abs_peak = a;
+                    rx_cfm_sum_abs += a;
+                }
+                /* Carrier silent: FOC locked CFM to DC, HPF wiped audio. FOC=0.
+                 * Soft CFM +/-64 -> +/-INT32_MAX. No AGC. */
+                f32 x = (f32)cfm;
+                if(x > 64.0f) x = 64.0f;
+                if(x < -64.0f) x = -64.0f;
+                rx_cfm_lpf_tracker = rx_cfm_lpf_tracker * 0.5f + x * 0.5f;
+                rx_audio_sample = (i32)((rx_cfm_lpf_tracker / 64.0f) * (f32)INT32_MAX);
+                rx_audio_sample = audio_toolkit_highpass_filter_i32(&speaker_highpass_tracker, rx_audio_sample, speaker_highpass_cutoff_hz, realtime_loop_rate_hz);
+                rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_lowpass_tracker, rx_audio_sample, speaker_lowpass_cutoff_hz, realtime_loop_rate_hz);
                 ht15_i2s_codec_io_put_one_sample_raw_blocking(rx_audio_sample); //L
                 ht15_i2s_codec_io_put_one_sample_raw_blocking(rx_audio_sample); //R
+                if(++rx_cfm_log_div >= (u32)realtime_loop_rate_hz){
+                    rx_cfm_log_div = 0;
+                                        u8 marc=0, rssi1=0, rssi0=0, m2=0, m0=0;
+                    if(mutex_enter_timeout_ms(&rfmodule_mutex, 5)){
+                        marc  = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MARCSTATE);
+                        rssi1 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_RSSI1);
+                        rssi0 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_RSSI0);
+                        m2    = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG2);
+                        m0    = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_MDMCFG0);
+                        mutex_exit(&rfmodule_mutex);
+                    }
+                                                                                                                        /* SWRU346: dBm = (int8)RSSI1 + offset; offset=-99 (TI EM example).
+                     * CS_THR is vs raw (uncompensated). Idle CS stuck => thr was too low. */
+                    const i16 kRssiOffset = -99;
+                    i8  rssi_raw = (i8)rssi1;
+                    i16 rssi_dbm = (i16)rssi_raw + kRssiOffset;
+                    u8  rssi_valid = (u8)(rssi0 & 0x01u);
+                    u8  cs         = (u8)((rssi0 >> 2) & 0x01u);
+                    if(rssi_raw == (i8)-128) rssi_dbm = -128;
+                    u8  agc_g3 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN3);
+                    u8  agc_g2 = rfmodule_2m70cm_read_register(&rfmodule_state, CC1200_REG_AGC_GAIN2);
+                    printf("CFM peak=%ld avg=%ld last=%d RSSI=%d dBm (raw=%d off=%d v=%u cs=%u g=%02X%02X) MARC=%02X M2=%02X M0=%02X\n",
+                        (long)rx_cfm_abs_peak, (long)(rx_cfm_sum_abs/(i32)realtime_loop_rate_hz), (int)rx_cfm_last,
+                        (int)rssi_dbm, (int)rssi_raw, (int)kRssiOffset,
+                        (unsigned)rssi_valid, (unsigned)cs, (unsigned)agc_g3, (unsigned)agc_g2,
+                        (unsigned)marc, (unsigned)m2, (unsigned)m0);
+                    rx_cfm_sum_abs = 0;
+                }
             }
         }
         realtime_cycle_count += 1;
@@ -1146,7 +1228,6 @@ HT15_EXPORT bool8 ht15_run(void){
             audio_beep(4000, 50, calculate_volume(current_volume/2));
         } else if((cycle & 0b111111) == 0b111111) led_status_value = !led_status_value;
         if(!(cycle & 0b111111)){
-            flash_test();
             /* DefCon-style exclusive UI: debug framebuffer path OR htui — never both.
              * Drawing both was corrupting the e-ink (garbled TX/vol + black bar). */
             if(USE_DEBUG_UI){

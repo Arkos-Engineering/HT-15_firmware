@@ -3,6 +3,7 @@
 #define HT15_AUDIO_TOOLKIT
 
 #include "definitions.h"
+#include <math.h>
 
 static inline i32 audio_toolkit_generate_tone_i32(u16 tone_hz, u64 current_time_us);
 static inline i32 audio_toolkit_highpass_filter_i32(f32 *tracker, i32 input_sample, u16 cutoff_frequency, u16 sample_rate);
@@ -52,9 +53,12 @@ static inline i32 audio_toolkit_generate_tone_i32(u16 tone_hz, u64 current_time_
  * @return                  Filtered output (highpass content), i32.
  */
 static inline i32 audio_toolkit_highpass_filter_i32(f32 *tracker, i32 input_sample, u16 cutoff_frequency, u16 sample_rate){
-    f32 alpha = (TAU*cutoff_frequency)/(f32)sample_rate;
-    f32 input_sample_f32 = (f32) input_sample;
-    *tracker = ((*tracker * (1.0-alpha)) + (input_sample_f32 * alpha));
+    /* alpha must stay in (0,1). TAU*fc/fs exceeds 1 when fc > fs/(2*pi) (~1273 Hz at 8 kHz). */
+    f32 alpha = 1.0f - expf((-TAU * (f32)cutoff_frequency) / (f32)sample_rate);
+    if(alpha < 0.0f) alpha = 0.0f;
+    if(alpha > 0.999f) alpha = 0.999f;
+    f32 input_sample_f32 = (f32)input_sample;
+    *tracker = ((*tracker * (1.0f - alpha)) + (input_sample_f32 * alpha));
     return (i32)(input_sample_f32 - *tracker);
 }
 /**
@@ -72,9 +76,12 @@ static inline i32 audio_toolkit_highpass_filter_i32(f32 *tracker, i32 input_samp
  * @return                  Filtered output (lowpass content), i32.
  */
 static inline i32 audio_toolkit_lowpass_filter_i32(f32 *tracker, i32 input_sample, u16 cutoff_frequency, u16 sample_rate){
-    f32 alpha = (TAU*cutoff_frequency)/(f32)sample_rate;
-    f32 input_sample_f32 = (f32) input_sample;
-    *tracker = ((*tracker * (1.0-alpha)) + (input_sample_f32 * alpha));
+    /* Same stable alpha as highpass. Old TAU*fc/fs with fc=3 kHz @ 8 kHz => alpha~2.36 (oscillates = tone). */
+    f32 alpha = 1.0f - expf((-TAU * (f32)cutoff_frequency) / (f32)sample_rate);
+    if(alpha < 0.0f) alpha = 0.0f;
+    if(alpha > 0.999f) alpha = 0.999f;
+    f32 input_sample_f32 = (f32)input_sample;
+    *tracker = ((*tracker * (1.0f - alpha)) + (input_sample_f32 * alpha));
     return (i32)*tracker;
 }
 /**

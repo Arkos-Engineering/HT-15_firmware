@@ -153,7 +153,7 @@ typedef enum {
     CC1200_REG_MARC_SPARE       = 0x2F03,
     CC1200_REG_ECG_CFG          = 0x2F04,
     CC1200_REG_MDMCFG2          = 0x2F05,
-    CC1200_REG_EXT_CTRL         = 0x2F06,
+    CC1200_REG_EXT_CTRL          = 0x2F06,
     CC1200_REG_RCCAL_FINE       = 0x2F07,
     CC1200_REG_RCCAL_COARSE     = 0x2F08,
     CC1200_REG_RCCAL_OFFSET     = 0x2F09,
@@ -324,6 +324,7 @@ u8 rfmodule_2m70cm_set_upsampler(rfmodule_2m70cm_state_t *dev, u8 factor);
 bool8 rfmodule_2m70cm_set_frequency(rfmodule_2m70cm_state_t *dev, u32 frequency_hz);
 u32 rfmodule_2m70cm_set_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz);
 i8 rfmodule_2m70cm_get_rx_data_raw(rfmodule_2m70cm_state_t *dev);
+i16 rfmodule_2m70cm_get_rx_freqoff_est(rfmodule_2m70cm_state_t *dev);
 rfmodule_error_code_t rfmodule_2m70cm_set_tx_data_raw(rfmodule_2m70cm_state_t *dev, u8 data);
 rfmodule_error_code_t rfmodule_2m70cm_set_tx(rfmodule_2m70cm_state_t *dev, bool8 state);
 rfmodule_error_code_t rfmodule_2m70cm_set_rx(rfmodule_2m70cm_state_t *dev, bool8 state);
@@ -536,20 +537,68 @@ rfmodule_error_code_t rfmodule_2m70cm_set_modulation(rfmodule_2m70cm_state_t *de
     
     if(modulation == RFMODULE_MODULATION_FM ||
     modulation == RFMODULE_MODULATION_CW){
+        /*
+         * Complete CFM analog-FM profile (SWRU346 5.2.4 + TI analog-FM demo regs).
+         * Evidence from HT-15 bring-up:
+         *  - transparent MDMCFG0 alone -> audio but AM/USB character
+         *  - FOC_EN=0 + bare MDMCFG0=0x05 without PKT_CFG2 serial -> mute
+         *  - Need: 2-FSK + CFM_DATA_EN + non-FIFO PKT format + continuous RX
+         *    + slow/off FOC so FM deviation is not tracked out as LO error
+         */
+        /* 2-FSK; DEV_E filled by set_bw() */
+        u8 modcfg = rfmodule_2m70cm_read_register(dev, CC1200_REG_MODCFG_DEV_E);
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_MODCFG_DEV_E, (u8)(modcfg & 0x07));
+
         u8 mdmcfg2 = rfmodule_2m70cm_read_register(dev, CC1200_REG_MDMCFG2);
-        mdmcfg2 &= 0b11111110;
-        mdmcfg2 |= 0x01; // enter CMF mode
+        mdmcfg2 = (u8)((mdmcfg2 & 0xF0) | 0x01); /* CFM_DATA_EN; UPSAMPLER set later */
         rfmodule_2m70cm_write_register(dev, CC1200_REG_MDMCFG2, mdmcfg2);
 
-        u8 mdmcfg0 = 0b01100000;
-        rfmodule_2m70cm_write_register(dev, CC1200_REG_MDMCFG0, mdmcfg0);
+        /* TI analog-FM MDMCFG0=0x05 (NOT transparent hard-limit bit6) */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_MDMCFG0, 0x49); /* measured: only non-zero CFM_RX on HT-15 */ /* TI analog-FM; 0x49 railed CFM to +/-127 */
 
-        rfmodule_2m70cm_write_register(dev, CC1200_REG_CFM_TX_DATA_IN, 0); /* write data to be centered CW carrier */
+        /* Non-FIFO serial-ish packet engine — required for live CFM soft data */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_PKT_CFG2, 0x05);
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_PKT_CFG1, 0x00);
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_PKT_CFG0, 0x20); /* infinite */
+
+        /* Continuous demod: no sync/preamble gate */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_SYNC_CFG1, 0x00);
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_SYNC_CFG0, 0x00);
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_PREAMBLE_CFG1, 0x00);
+
+        /* TI preferred AGC / DC / IQ for analog FM export */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_DCFILT_CFG, 0x04);
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_IQIC, 0x00);
+        /* AGC for CFM voice:
+     * Key-up was IF blank (raw +30->-39, AGC gain UP, CFM~0) = overload, not dBm sign flip.
+     * AGC_CFG2: b6-5 FE_PERFORMANCE_MODE, b4-0 AGC_MAX_GAIN (Zephyr/SWRU346).
+     * Cap MAX_GAIN so nearby HT does not collapse IF; TI-FM timing on CFG3/1/0.
+     * CS_THR vs uncompensated raw; GAIN_ADJUST=0; SW offset -99. */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_REF, 0x30); /* slightly lower IF target = headroom */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_GAIN_ADJUST, 0x00); /* offset in SW only */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_CS_THR, 0x0A); /* ~raw>10 => CS (~-89 dBm w/ -99) */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_CFG3, 0x83); /* TI analog-FM */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_CFG2, 0x0C); /* FE mode 0, MAX_GAIN=12 (was uncapped via 0x20/0x60) */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_CFG1, 0xA9); /* TI analog-FM settle/win */
+    rfmodule_2m70cm_write_register(dev, CC1200_REG_AGC_CFG0, 0xC0); /* TI analog-FM RSSI avg */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_FIFO_CFG, 0x00);
+
+        /* FOC: enable but slowest practical setting so LO drift is tracked without
+         * cancelling audio-rate FM deviation (FOC_EN=1, FOC_CFG=00, KI-ish=3). */
+        /* FOC on, slow: center LO so CFM is not stuck at rails; too slow to kill voice FM */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_FREQOFF_CFG, 0x00); /* FOC OFF: carrier lock was killing FM audio */
+
+        if(1){
+            /* EXT_CTRL: BURST_ADDR_INCR_EN=0 helps hammer CFM addr */
+            u8 ext = rfmodule_2m70cm_read_register(dev, CC1200_REG_EXT_CTRL);
+            ext = (u8)(ext & (u8)~0x02);
+            rfmodule_2m70cm_write_register(dev, CC1200_REG_EXT_CTRL, ext);
+        }
+
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_CFM_TX_DATA_IN, 0);
         dev->current_modulation = modulation;
         return RFMODULE_ERROR_SUCCESS;
-
     }
-
     if(modulation == RFMODULE_MODULATION_NONE || 
     modulation == RFMODULE_MODULATION_AM || 
     modulation == RFMODULE_MODULATION_2GFSK || 
@@ -816,12 +865,49 @@ u32 rfmodule_2m70cm_set_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){
         actual_bandwidth = (u32)((xosc_hz * (256ULL + dev_m) * (1ULL << dev_e)) / dev_e_nonzero_divisor);
     }
 
-    u8 reg_modcfg_dev_e = rfmodule_2m70cm_read_register(dev, CC1200_REG_MODCFG_DEV_E) & 0b11111000; // keep most significant 5 bits
-    reg_modcfg_dev_e |= (dev_e & 0b111); // write dev_e to last 3 bits
+    /* Keep MOD_FORMAT=2-FSK (bits7:5=000); only update DEV_E. Never leave ASK/OOK. */
+    u8 reg_modcfg_dev_e = (u8)(dev_e & 0x07);
+    if(dev->current_modulation == RFMODULE_MODULATION_FM ||
+       dev->current_modulation == RFMODULE_MODULATION_CW){
+        /* 2-FSK + DEV_E */
+        reg_modcfg_dev_e = (u8)(0x00 | (dev_e & 0x07));
+    } else {
+        reg_modcfg_dev_e = (u8)((rfmodule_2m70cm_read_register(dev, CC1200_REG_MODCFG_DEV_E) & 0xF8) | (dev_e & 0x07));
+    }
 
     //write TX bandwidth values
     rfmodule_2m70cm_write_register(dev, CC1200_REG_MODCFG_DEV_E, reg_modcfg_dev_e);
     rfmodule_2m70cm_write_register(dev, CC1200_REG_DEVIATION_M, dev_m & 0xFF);
+
+    /* RX channel filter (CHAN_BW). set_bw historically only programmed TX deviation;
+     * wide default RX IF admits RF noise into CFM_RX_DATA_OUT (harsh/hashy audio).
+     * Datasheet: BW = F_XOSC / (4 * 2^CHAN_BW_E * (256 + CHAN_BW_M)), reg = E[7:6]|M[5:0].
+     * Target ~2x the (pre-CFM-halved) deviation request, clamped to a sane NBFM range. */
+    {
+        u32 rx_bw_hz = bandwidth_hz * 2u;
+        if(dev->current_modulation == RFMODULE_MODULATION_FM){
+            /* bandwidth_hz was already halved above for CFM deviation; restore intent. */
+            rx_bw_hz = bandwidth_hz * 4u;
+        }
+        if(rx_bw_hz < 20000u) rx_bw_hz = 20000u;
+        if(rx_bw_hz > 100000u) rx_bw_hz = 100000u;
+        u8 best_e = 0;
+        u8 best_m = 0;
+        u32 best_err = 0xFFFFFFFFu;
+        for(u8 e = 0; e < 4; e++){
+            for(u8 m = 0; m < 64; m++){
+                u32 bw = (u32)(xosc_hz / (4ull * (1ull << e) * (256ull + (u64)m)));
+                u32 err = (bw > rx_bw_hz) ? (bw - rx_bw_hz) : (rx_bw_hz - bw);
+                if(err < best_err){
+                    best_err = err;
+                    best_e = e;
+                    best_m = m;
+                }
+            }
+        }
+        u8 chan_bw = (u8)(((best_e & 0x3) << 6) | (best_m & 0x3F));
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_CHAN_BW, chan_bw);
+    }
 
     dev->current_bw = bandwidth_hz;
 
@@ -836,15 +922,27 @@ u32 rfmodule_2m70cm_set_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){
 * data variable is twos compliment, -63 to +64
 */
 i8 rfmodule_2m70cm_get_rx_data_raw(rfmodule_2m70cm_state_t *dev){
-    if(dev->current_modulation == RFMODULE_MODULATION_FM){
-        return rfmodule_2m70cm_read_register(dev, CC1200_REG_CFM_RX_DATA_OUT); // curent offset
+    /* CFM_RX_DATA_OUT is 8-bit two's complement soft FM offset (datasheet).
+     * f_offset_hz ~= cfm_sample * f_dev_hz / 64. Must be in RX + CFM_DATA_EN. */
+    if(!dev) return 0;
+    if(dev->current_modulation != RFMODULE_MODULATION_FM &&
+       dev->current_modulation != RFMODULE_MODULATION_CW){
+        return 0;
     }
+    return (i8)rfmodule_2m70cm_read_register(dev, CC1200_REG_CFM_RX_DATA_OUT);
+}
 
+i16 rfmodule_2m70cm_get_rx_freqoff_est(rfmodule_2m70cm_state_t *dev){
+    if(!dev) return 0;
+    u8 hi = rfmodule_2m70cm_read_register(dev, CC1200_REG_FREQOFF_EST1);
+    u8 lo = rfmodule_2m70cm_read_register(dev, CC1200_REG_FREQOFF_EST0);
+    return (i16)((u16)(((u16)hi << 8) | (u16)lo));
 }
 
 rfmodule_error_code_t rfmodule_2m70cm_set_tx_data_raw(rfmodule_2m70cm_state_t *dev, u8 data){
     if(dev->current_modulation == RFMODULE_MODULATION_FM){
-        rfmodule_2m70cm_write_register(dev, CC1200_REG_CFM_TX_DATA_IN, data); /* random data */
+        /* data is two's-complement frequency word in [-64,+63] bit pattern */
+        rfmodule_2m70cm_write_register(dev, CC1200_REG_CFM_TX_DATA_IN, data);
         return RFMODULE_ERROR_SUCCESS;
     }
     if(dev->current_modulation == RFMODULE_MODULATION_CW){
@@ -867,12 +965,24 @@ rfmodule_error_code_t rfmodule_2m70cm_set_tx(rfmodule_2m70cm_state_t *dev, bool 
 rfmodule_error_code_t rfmodule_2m70cm_set_rx(rfmodule_2m70cm_state_t *dev, bool state){
     dev->is_keyed = false;
     if(state){
+        rfmodule_2m70cm_write_cmd(dev, CC1200_CMD_SIDLE);
+        rfmodule_2m70cm_write_cmd(dev, CC1200_CMD_SCAL);
+        /* wait calibrate -> idle (MARCSTATE.IDLE ~= 0x01) */
+        for(u16 i = 0; i < 500; i++){
+            u8 m = rfmodule_2m70cm_read_register(dev, CC1200_REG_MARCSTATE) & 0x1F;
+            if(m == 0x01) break;
+            sleep_us(100);
+        }
         rfmodule_2m70cm_write_cmd(dev, CC1200_CMD_SRX);
+        for(u16 i = 0; i < 500; i++){
+            u8 m = rfmodule_2m70cm_read_register(dev, CC1200_REG_MARCSTATE) & 0x1F;
+            if(m == 0x0D || m == 0x0E || m == 0x0F) break; /* RX / settle */
+            sleep_us(100);
+        }
         return RFMODULE_ERROR_SUCCESS;
     }
     rfmodule_2m70cm_write_cmd(dev, CC1200_CMD_SIDLE);
     return RFMODULE_ERROR_SUCCESS;
-
 }
 
 f32 cc1200_set_output_level(rfmodule_2m70cm_state_t *dev, f32 dbm){
