@@ -1012,7 +1012,7 @@ void ht15_run_realtime_core(void){
              * the final +23 dB still leaves CFM near empty (was the quiet-TX bug).
              */
             tx_audio_sample = audio_toolkit_autogain_i32(&mic_autogain_tracker, tx_audio_sample,
-                -34.0f, /* target average — ~10 dB under peak ceiling */
+                -38.0f, /* target average — ~10 dB under peak ceiling */
                 -60.0f, /* min gain — pull down hard when close */
                 56.0f,  /* max makeup when quiet / far */
                 0.020f, /* attack */
@@ -1096,7 +1096,7 @@ void ht15_run_realtime_core(void){
                     rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_deemphasis_tracker, rx_audio_sample, speaker_deemphasis_hz, realtime_loop_rate_hz);
                     rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_lowpass_tracker, rx_audio_sample, speaker_lowpass_cutoff_hz, realtime_loop_rate_hz);
                     /* Soft limiter only (max_gain 0 = no makeup with absolute clamp semantics). */
-                    rx_audio_sample = audio_toolkit_autogain_i32(&speaker_limiter_tracker, rx_audio_sample, -9.0f, -12.0f, 0.0f, 0.005f, 0.2f, realtime_loop_rate_hz);
+                    rx_audio_sample = audio_toolkit_autogain_i32(&speaker_limiter_tracker, rx_audio_sample, -9.0f, -12.0f, 12.0f, 0.01f, 0.2f, realtime_loop_rate_hz);
                 } else {
                     rx_audio_sample = 0;
                     speaker_highpass_tracker = 0.0f;
@@ -1287,6 +1287,10 @@ HT15_EXPORT bool8 ht15_run(void){
                 snprintf(channel_string, sizeof(channel_string), "%.3f", (float)selected_channel_khz / 1000.0f);
                 char volume_string[8];
                 snprintf(volume_string, sizeof(volume_string), "%02u", (unsigned)current_volume);
+                char rssi_string[6];
+                float rssi_dbm_f;
+                rfmodule_2m70cm_read_rssi_dbm(&rfmodule_state, &rssi_dbm_f);
+                snprintf(rssi_string, sizeof(rssi_string), "%.1f", rssi_dbm_f);
                 const char *tx_string = rfmodule_state.is_keyed ? "TX  " : "  RX";
                 const char *ht15_string = "HT-15";
                 const char *proto_string = "Prototype Hardware";
@@ -1300,6 +1304,7 @@ HT15_EXPORT bool8 ht15_run(void){
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 10, 10, voltage_string, (uint16_t)strlen(voltage_string), 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 84, 10, tx_string, 4, 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 176, 10, volume_string, (uint16_t)strlen(volume_string), 1, SSD1681_FONT_8);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 128, 10, rssi_string, (uint16_t)strlen(rssi_string), 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 24, 48, ht15_string, 5, 1, SSD1681_FONT_32);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 28, 80, proto_string, 18, 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 44, 130, channel_string, (uint16_t)strlen(channel_string), 1, SSD1681_FONT_16);
