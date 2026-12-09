@@ -913,13 +913,14 @@ void ht15_run_realtime_core(void){
     bool8 down_pressed = false;
     u32 last_channel_khz = 0;
     // f32 mic_gain_multiplier = .0000001;
-    u16 mic_highpass_cutoff_hz = 500;
-    u16 mic_lowpass_cutoff_hz = 4000;
-    f32 mic_gain_db = 40.0f; // 93 is a good gain for a quiet room talking into the mic, however lets go lower for headroom and let the autogain take care of it
-    f32 mic_highpass_tracker = (f32)(ht15_i2s_mic_get_one_sample_raw_blocking() >> 8);
+    u16 mic_highpass_cutoff_hz = 300;
+    u16 mic_lowpass_cutoff_hz = 3000;
+    f32 mic_gain_db = 0.0f; /* coarse; leave headroom for close-talk */
+    /* Cast to i32 before >> so sign extends (u32>>8 turns negative peaks into huge +vals). */
+    f32 mic_highpass_tracker = (f32)(((i32)ht15_i2s_mic_get_one_sample_raw_blocking()) >> 8);
     f32 mic_lowpass_antialias_tracker = mic_highpass_tracker;
-    f32 mic_autogain_tracker_slow = 1.0f;
-    f32 mic_autogain_tracker_fast = 1.0f;
+    f32 mic_autogain_tracker = 0.0f;   /* AGC envelope; must start at 0 */
+    f32 mic_peak_limiter_gain = 1.0f;  /* peak limiter; must start at 1 */
     i32 mic_oversample_buffer[AUDIO_MIC_OVERSAMPLING_RATIO];
     i32 tx_audio_sample = 0;
     /* NBFM audio: CFM soft bits → PCM. 75 µs de-emphasis is HAM FM standard. */
@@ -939,7 +940,7 @@ void ht15_run_realtime_core(void){
     u8 rx_squelch_close_count = 0;
     /* Idle ≈ −95 dBm on this board; close must sit above that or it never drops. */
     const i16 rx_squelch_open_dbm = -88;
-    const i16 rx_squelch_close_dbm = -93;
+    const i16 rx_squelch_close_dbm = -90;
     i32 speaker_oversample_buffer[AUDIO_CODEC_OVERSAMPLING_RATIO];
     i32 rx_audio_sample = 0;
     u64 realtime_cycle_count = 0;
@@ -998,28 +999,46 @@ void ht15_run_realtime_core(void){
         if(rfmodule_state.is_keyed){
             // Oversample the mic and convert the 32 bit value to a 24 bit (hardware samples at 24 but packs into 32). This oversampling can cause a block if the PIO FIFO is not already full. TODO DMA will solve this - Ben 07/14/2026
             for(i8 i=0; i<AUDIO_MIC_OVERSAMPLING_RATIO; i++){
-                mic_oversample_buffer[i] = audio_toolkit_lowpass_filter_i32(&mic_lowpass_antialias_tracker, (i32)(ht15_i2s_mic_get_one_sample_raw_blocking() >> 8), mic_lowpass_cutoff_hz, realtime_loop_rate_hz*AUDIO_MIC_OVERSAMPLING_RATIO);
+                i32 mic_s = ((i32)ht15_i2s_mic_get_one_sample_raw_blocking()) >> 8; /* 24-bit, arithmetic */
+                mic_oversample_buffer[i] = audio_toolkit_lowpass_filter_i32(&mic_lowpass_antialias_tracker, mic_s, mic_lowpass_cutoff_hz, realtime_loop_rate_hz*AUDIO_MIC_OVERSAMPLING_RATIO);
             }
             tx_audio_sample = audio_toolkit_oversample_i32(mic_oversample_buffer, AUDIO_MIC_OVERSAMPLING_RATIO); // decimate (well, average) to finish the oversampling
-            tx_audio_sample = audio_toolkit_highpass_filter_i32(&mic_highpass_tracker, tx_audio_sample, mic_highpass_cutoff_hz, realtime_loop_rate_hz); // remove low end to block DC and to not interfere with the CTCSS tone
-            tx_audio_sample = audio_toolkit_gain_i32(tx_audio_sample, mic_gain_db); //apply mic gain
-            tx_audio_sample = audio_toolkit_autogain_i32(&mic_autogain_tracker_slow, tx_audio_sample, -40.0f, -40.0f, 20.0f, .1f, .2f, realtime_loop_rate_hz); // autogain
-            tx_audio_sample = audio_toolkit_autogain_i32(&mic_autogain_tracker_fast, tx_audio_sample, -40.0f, -24.0f, 0.0f, .001f, .05f, realtime_loop_rate_hz); // limiter targeting -30dBFS
-            if(tx_audio_sample > INT32_MAX/25){
-                tx_audio_sample = INT32_MAX/25;
-            }
-            if (tx_audio_sample < INT32_MIN/25){
-                tx_audio_sample = INT32_MIN/25;
-            }
-            tx_audio_sample = audio_toolkit_gain_i32(tx_audio_sample, 28.0f); //gain to -12dBFS (after limiter targets -40dBFS)
+            tx_audio_sample = audio_toolkit_highpass_filter_i32(&mic_highpass_tracker, tx_audio_sample, mic_highpass_cutoff_hz, realtime_loop_rate_hz);
+            tx_audio_sample = audio_toolkit_gain_i32(tx_audio_sample, mic_gain_db);
+            /*
+             * Process ~20 dB below the peak ceiling so FX has headroom:
+             * AGC holds average near −34; speech crests then hit the −24 limiter.
+             * max makeup must be >0 or quiet mic never reaches the limiter and
+             * the final +23 dB still leaves CFM near empty (was the quiet-TX bug).
+             */
+            tx_audio_sample = audio_toolkit_autogain_i32(&mic_autogain_tracker, tx_audio_sample,
+                -34.0f, /* target average — ~10 dB under peak ceiling */
+                -60.0f, /* min gain — pull down hard when close */
+                56.0f,  /* max makeup when quiet / far */
+                0.020f, /* attack */
+                0.100f, /* release */
+                realtime_loop_rate_hz);
+            /* Hold peaks at −24 dBFS, then +23 dB → −1 dBFS into CFM. */
+            tx_audio_sample = audio_toolkit_peak_limiter_i32(&mic_peak_limiter_gain, tx_audio_sample,
+                -24.0f, /* threshold */
+                0.00f, /* attack */
+                0.050f, /* release */
+                realtime_loop_rate_hz);
+            tx_audio_sample = audio_toolkit_gain_i32(tx_audio_sample, 23.0f);
             //add tone to audio to transmit
             if(transmit_tone){
-                tx_audio_sample += audio_toolkit_generate_tone_i32(tone_hz, loop_target_end_us);
+                tx_audio_sample = audio_toolkit_add_i32(tx_audio_sample, audio_toolkit_generate_tone_i32(tone_hz, loop_target_end_us));
             }
             // printf("RF Module Keyed");
             if(mutex_try_enter(&rfmodule_mutex, 0)){
-                /* Map PCM into CFM s8 ~[-64,+63]. Old /33554432 after INT32_MAX/25 clamp → ±2 (near-CW). */
-                i32 cfm = tx_audio_sample / ((i32)(INT32_MAX / 63));
+                /*
+                 * CFM: f_offset = f_dev * cfm / 64, cfm in [-64,+63].
+                 * Linear map: 0 dBFS PCM → ±63. After −24 limiter and +23 dB,
+                 * peaks sit at −1 dBFS → cfm ≈ ±56 (1 dB headroom under full
+                 * deviation). Do NOT scale −1 dBFS up to ±63 — that burns the
+                 * headroom and any overshoot hard-clips (flat-top) in CFM.
+                 */
+                i32 cfm = (i32)lround(((f64)tx_audio_sample * 63.0) / (f64)INT32_MAX);
                 if(cfm > 63) cfm = 63;
                 if(cfm < -64) cfm = -64;
                 rfmodule_2m70cm_set_tx_data_raw(&rfmodule_state, (u8)(i8)cfm);
@@ -1076,8 +1095,8 @@ void ht15_run_realtime_core(void){
                     rx_audio_sample = audio_toolkit_highpass_filter_i32(&speaker_highpass_tracker, rx_audio_sample, speaker_highpass_cutoff_hz, realtime_loop_rate_hz);
                     rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_deemphasis_tracker, rx_audio_sample, speaker_deemphasis_hz, realtime_loop_rate_hz);
                     rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_lowpass_tracker, rx_audio_sample, speaker_lowpass_cutoff_hz, realtime_loop_rate_hz);
-                    /* Soft limiter only — full-quieting carriers don't need makeup AGC. */
-                    rx_audio_sample = audio_toolkit_autogain_i32(&speaker_limiter_tracker, rx_audio_sample, -9.0f, -6.0f, 6.0f, 0.005f, 0.2f, realtime_loop_rate_hz);
+                    /* Soft limiter only (max_gain 0 = no makeup with absolute clamp semantics). */
+                    rx_audio_sample = audio_toolkit_autogain_i32(&speaker_limiter_tracker, rx_audio_sample, -9.0f, -12.0f, 0.0f, 0.005f, 0.2f, realtime_loop_rate_hz);
                 } else {
                     rx_audio_sample = 0;
                     speaker_highpass_tracker = 0.0f;

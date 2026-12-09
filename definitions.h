@@ -39,7 +39,7 @@ typedef struct{
 #define U32_MAX UINT32_MAX
 
 #define PI M_PI
-#define TAU PI*2
+#define TAU (PI*2)
 
 #define ifor(i, v) for(u32 i = 0; i < (u32)v; ++i)
 #define array_size(a) (sizeof(a)/sizeof(*a))
