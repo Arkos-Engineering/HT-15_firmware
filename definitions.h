@@ -17,6 +17,7 @@ typedef u32 time32;
 
 /* TODO @Zea as of December 20 2025: we should probably use fixed point values here instead of software floats
     At some point we should poison these values and remove all floats and doubles from the code. */
+/* @Ben December 19 2026; Floats are okay on the RP2350. Doubles do have a performance impact but floats are native now*/
 typedef float f32;
 typedef double f64;
 
