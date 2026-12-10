@@ -26,78 +26,130 @@ extern "C" {
 // I2C Address
 #define TLV320AIC3100_I2CADDR_DEFAULT 0x18
 
-// Page 0 Registers
-#define TLV320AIC3100_REG_PAGE_SELECT 0x00
-#define TLV320AIC3100_REG_RESET 0x01
-#define TLV320AIC3100_REG_OT_FLAG 0x03
-#define TLV320AIC3100_REG_CLOCK_MUX1 0x04
-#define TLV320AIC3100_REG_PLL_PROG_PR 0x05
-#define TLV320AIC3100_REG_PLL_PROG_J 0x06
-#define TLV320AIC3100_REG_PLL_PROG_D_MSB 0x07
-#define TLV320AIC3100_REG_PLL_PROG_D_LSB 0x08
-#define TLV320AIC3100_REG_NDAC 0x0B
-#define TLV320AIC3100_REG_MDAC 0x0C
-#define TLV320AIC3100_REG_DOSR_MSB 0x0D
-#define TLV320AIC3100_REG_DOSR_LSB 0x0E
-#define TLV320AIC3100_REG_CLKOUT_MUX 0x19
-#define TLV320AIC3100_REG_CLKOUT_M 0x1A
-#define TLV320AIC3100_REG_CODEC_IF_CTRL1 0x1B
-#define TLV320AIC3100_REG_DATA_SLOT_OFFSET 0x1C
-#define TLV320AIC3100_REG_BCLK_CTRL2 0x1D
-#define TLV320AIC3100_REG_BCLK_N 0x1E
-#define TLV320AIC3100_REG_DAC_FLAG 0x25
-#define TLV320AIC3100_REG_DAC_FLAG2 0x26
-#define TLV320AIC3100_REG_INT1_CTRL 0x30
-#define TLV320AIC3100_REG_INT2_CTRL 0x31
-#define TLV320AIC3100_REG_GPIO1_CTRL 0x33
-#define TLV320AIC3100_REG_DIN_CTRL 0x36
-#define TLV320AIC3100_REG_DAC_PRB 0x3C
-#define TLV320AIC3100_REG_DAC_DATAPATH 0x3F
-#define TLV320AIC3100_REG_DAC_VOL_CTRL 0x40
-#define TLV320AIC3100_REG_DAC_LVOL 0x41
-#define TLV320AIC3100_REG_DAC_RVOL 0x42
-#define TLV320AIC3100_REG_HEADSET_DETECT 0x43
-#define TLV320AIC3100_REG_BEEP_L 0x47
-#define TLV320AIC3100_REG_BEEP_R 0x48
-#define TLV320AIC3100_REG_BEEP_LEN_MSB 0x49
-#define TLV320AIC3100_REG_BEEP_LEN_MID 0x4A
-#define TLV320AIC3100_REG_BEEP_LEN_LSB 0x4B
-#define TLV320AIC3100_REG_BEEP_SIN_MSB 0x4C
-#define TLV320AIC3100_REG_BEEP_SIN_LSB 0x4D
-#define TLV320AIC3100_REG_BEEP_COS_MSB 0x4E
-#define TLV320AIC3100_REG_BEEP_COS_LSB 0x4F
-#define TLV320AIC3100_REG_VOL_ADC_CTRL 0x74
-#define TLV320AIC3100_REG_VOL_ADC_READ 0x75
+/*
+ * Register numbers are offsets within a page (SLAS667, TLV320AIC3100 Rev. C).
+ * Select the page with register 0 before using an offset. Reserved registers
+ * are omitted. Pages 4–5, 8–9, and 12–13 are coefficient RAM, not listed
+ * register-by-register; page 8 register 1 is the DAC coefficient-buffer control.
+ */
 
-// Page 1 Registers
-#define TLV320AIC3100_REG_HP_SPK_ERR_CTL 0x1E
-#define TLV320AIC3100_REG_HP_DRIVERS 0x1F
-#define TLV320AIC3100_REG_SPK_AMP 0x20
-#define TLV320AIC3100_REG_HP_POP 0x21
-#define TLV320AIC3100_REG_PGA_RAMP 0x22
-#define TLV320AIC3100_REG_OUT_ROUTING 0x23
-#define TLV320AIC3100_REG_HPL_VOL 0x24
-#define TLV320AIC3100_REG_HPR_VOL 0x25
-#define TLV320AIC3100_REG_SPK_VOL 0x26
-#define TLV320AIC3100_REG_HPL_DRIVER 0x28
-#define TLV320AIC3100_REG_HPR_DRIVER 0x29
-#define TLV320AIC3100_REG_SPK_DRIVER 0x2A
-#define TLV320AIC3100_REG_HP_DRIVER_CTRL 0x2C
-#define TLV320AIC3100_REG_MICBIAS 0x2E
-#define TLV320AIC3100_REG_INPUT_CM 0x32
-#define TLV320AIC3100_REG_IRQ_FLAGS_STICKY 0x2C
-#define TLV320AIC3100_REG_IRQ_FLAGS 0x2E
+/* Page 0: clocks, serial interface, ADC/DAC, flags */
+#define TLV320AIC3100_REG_PAGE_SELECT 0x00          /* 0  page select */
+#define TLV320AIC3100_REG_RESET 0x01                /* 1  software reset */
+#define TLV320AIC3100_REG_OT_FLAG 0x03              /* 3  overtemperature flag */
+#define TLV320AIC3100_REG_CLOCK_MUX1 0x04           /* 4  PLL and codec clock mux */
+#define TLV320AIC3100_REG_PLL_PROG_PR 0x05          /* 5  PLL P and R */
+#define TLV320AIC3100_REG_PLL_PROG_J 0x06           /* 6  PLL J */
+#define TLV320AIC3100_REG_PLL_PROG_D_MSB 0x07       /* 7  PLL D MSB */
+#define TLV320AIC3100_REG_PLL_PROG_D_LSB 0x08       /* 8  PLL D LSB */
+#define TLV320AIC3100_REG_NDAC 0x0B                 /* 11 DAC NDAC */
+#define TLV320AIC3100_REG_MDAC 0x0C                 /* 12 DAC MDAC */
+#define TLV320AIC3100_REG_DOSR_MSB 0x0D             /* 13 DAC DOSR MSB */
+#define TLV320AIC3100_REG_DOSR_LSB 0x0E             /* 14 DAC DOSR LSB */
+#define TLV320AIC3100_REG_IDAC 0x0F                 /* 15 DAC instruction count (PRB = 0 only) */
+#define TLV320AIC3100_REG_DAC_INTERP 0x10           /* 16 DAC interpolation (PRB = 0 only) */
+#define TLV320AIC3100_REG_NADC 0x12                 /* 18 ADC NADC */
+#define TLV320AIC3100_REG_MADC 0x13                 /* 19 ADC MADC */
+#define TLV320AIC3100_REG_AOSR 0x14                 /* 20 ADC AOSR */
+#define TLV320AIC3100_REG_CLKOUT_MUX 0x19           /* 25 CLKOUT mux */
+#define TLV320AIC3100_REG_CLKOUT_M 0x1A             /* 26 CLKOUT M divider */
+#define TLV320AIC3100_REG_CODEC_IF_CTRL1 0x1B       /* 27 codec interface 1 */
+#define TLV320AIC3100_REG_DATA_SLOT_OFFSET 0x1C     /* 28 data-slot offset */
+#define TLV320AIC3100_REG_BCLK_CTRL2 0x1D           /* 29 codec interface 2 */
+#define TLV320AIC3100_REG_BCLK_N 0x1E               /* 30 BCLK N divider */
+#define TLV320AIC3100_REG_IFACE_SEC1 0x1F           /* 31 secondary interface 1 */
+#define TLV320AIC3100_REG_IFACE_SEC2 0x20           /* 32 secondary interface 2 */
+#define TLV320AIC3100_REG_IFACE_SEC3 0x21           /* 33 secondary interface 3 */
+#define TLV320AIC3100_REG_I2C_BUS 0x22              /* 34 I2C bus condition */
+#define TLV320AIC3100_REG_ADC_FLAG 0x24             /* 36 ADC flag */
+#define TLV320AIC3100_REG_DAC_FLAG 0x25             /* 37 DAC flag 1 */
+#define TLV320AIC3100_REG_DAC_FLAG2 0x26            /* 38 DAC flag 2 */
+#define TLV320AIC3100_REG_OVERFLOW_FLAG 0x27        /* 39 overflow flags */
+#define TLV320AIC3100_REG_IRQ_DAC_STICKY 0x2C       /* 44 sticky DAC interrupt flags */
+#define TLV320AIC3100_REG_IRQ_ADC_STICKY 0x2D       /* 45 sticky ADC interrupt flags */
+#define TLV320AIC3100_REG_IRQ_DAC 0x2E              /* 46 live DAC interrupt flags */
+#define TLV320AIC3100_REG_IRQ_ADC 0x2F              /* 47 live ADC interrupt flags */
+#define TLV320AIC3100_REG_IRQ_FLAGS_STICKY TLV320AIC3100_REG_IRQ_DAC_STICKY
+#define TLV320AIC3100_REG_IRQ_FLAGS TLV320AIC3100_REG_IRQ_DAC
+#define TLV320AIC3100_REG_INT1_CTRL 0x30            /* 48 INT1 control */
+#define TLV320AIC3100_REG_INT2_CTRL 0x31            /* 49 INT2 control */
+#define TLV320AIC3100_REG_GPIO1_CTRL 0x33           /* 51 GPIO1 */
+#define TLV320AIC3100_REG_DOUT_CTRL 0x35            /* 53 DOUT pin control */
+#define TLV320AIC3100_REG_DIN_CTRL 0x36             /* 54 DIN pin control */
+#define TLV320AIC3100_REG_DAC_PRB 0x3C              /* 60 DAC processing block */
+#define TLV320AIC3100_REG_ADC_PRB 0x3D              /* 61 ADC processing block */
+#define TLV320AIC3100_REG_PRB_CTRL 0x3E             /* 62 PRB instruction-mode control */
+#define TLV320AIC3100_REG_DAC_DATAPATH 0x3F         /* 63 DAC data-path setup */
+#define TLV320AIC3100_REG_DAC_VOL_CTRL 0x40         /* 64 DAC volume control */
+#define TLV320AIC3100_REG_DAC_LVOL 0x41             /* 65 left DAC volume */
+#define TLV320AIC3100_REG_DAC_RVOL 0x42             /* 66 right DAC volume */
+#define TLV320AIC3100_REG_HEADSET_DETECT 0x43       /* 67 headset detection */
+#define TLV320AIC3100_REG_DRC_CTRL1 0x44            /* 68 DRC control 1 */
+#define TLV320AIC3100_REG_DRC_CTRL2 0x45            /* 69 DRC control 2 */
+#define TLV320AIC3100_REG_DRC_CTRL3 0x46            /* 70 DRC control 3 */
+#define TLV320AIC3100_REG_BEEP_L 0x47               /* 71 left beep */
+#define TLV320AIC3100_REG_BEEP_R 0x48               /* 72 right beep */
+#define TLV320AIC3100_REG_BEEP_LEN_MSB 0x49         /* 73 beep length MSB */
+#define TLV320AIC3100_REG_BEEP_LEN_MID 0x4A         /* 74 beep length middle */
+#define TLV320AIC3100_REG_BEEP_LEN_LSB 0x4B         /* 75 beep length LSB */
+#define TLV320AIC3100_REG_BEEP_SIN_MSB 0x4C         /* 76 beep sine MSB */
+#define TLV320AIC3100_REG_BEEP_SIN_LSB 0x4D         /* 77 beep sine LSB */
+#define TLV320AIC3100_REG_BEEP_COS_MSB 0x4E         /* 78 beep cosine MSB */
+#define TLV320AIC3100_REG_BEEP_COS_LSB 0x4F         /* 79 beep cosine LSB */
+#define TLV320AIC3100_REG_ADC_DIG_MIC 0x51          /* 81 ADC / digital mic */
+#define TLV320AIC3100_REG_ADC_VOL_FINE 0x52         /* 82 ADC fine volume */
+#define TLV320AIC3100_REG_ADC_VOL_COARSE 0x53       /* 83 ADC coarse volume */
+#define TLV320AIC3100_REG_AGC_CTRL1 0x56            /* 86 AGC control 1 */
+#define TLV320AIC3100_REG_AGC_CTRL2 0x57            /* 87 AGC control 2 */
+#define TLV320AIC3100_REG_AGC_MAX_GAIN 0x58         /* 88 AGC maximum gain */
+#define TLV320AIC3100_REG_AGC_ATTACK 0x59           /* 89 AGC attack time */
+#define TLV320AIC3100_REG_AGC_DECAY 0x5A            /* 90 AGC decay time */
+#define TLV320AIC3100_REG_AGC_NOISE_DEBOUNCE 0x5B   /* 91 AGC noise debounce */
+#define TLV320AIC3100_REG_AGC_SIGNAL_DEBOUNCE 0x5C  /* 92 AGC signal debounce */
+#define TLV320AIC3100_REG_AGC_GAIN 0x5D             /* 93 AGC gain applied */
+#define TLV320AIC3100_REG_ADC_DC_MSB 0x66           /* 102 ADC DC measurement 1 */
+#define TLV320AIC3100_REG_ADC_DC_LSB 0x67           /* 103 ADC DC measurement 2 */
+#define TLV320AIC3100_REG_VOL_ADC_CTRL 0x74         /* 116 VOL/MICDET SAR control */
+#define TLV320AIC3100_REG_VOL_ADC_READ 0x75         /* 117 VOL/MICDET gain */
 
-// Page 3 Registers
-#define TLV320AIC3100_REG_TIMER_MCLK_DIV 0x10
+/* Page 1: analog routing, drivers, microphone. Register 39, 43, and 45 are reserved. */
+#define TLV320AIC3100_REG_HP_SPK_ERR_CTL 0x1E       /* 30 headphone/speaker error control */
+#define TLV320AIC3100_REG_HP_DRIVERS 0x1F           /* 31 headphone drivers */
+#define TLV320AIC3100_REG_SPK_AMP 0x20              /* 32 mono class-D amplifier */
+#define TLV320AIC3100_REG_HP_POP 0x21               /* 33 headphone pop removal */
+#define TLV320AIC3100_REG_PGA_RAMP 0x22             /* 34 output PGA ramp / speaker wait */
+#define TLV320AIC3100_REG_OUT_ROUTING 0x23          /* 35 DAC and mic mixer routing */
+#define TLV320AIC3100_REG_HPL_VOL 0x24              /* 36 left analog volume to HPL */
+#define TLV320AIC3100_REG_HPR_VOL 0x25              /* 37 right analog volume to HPR */
+#define TLV320AIC3100_REG_SPK_VOL 0x26              /* 38 left analog volume to speaker */
+#define TLV320AIC3100_REG_HPL_DRIVER 0x28           /* 40 HPL driver */
+#define TLV320AIC3100_REG_HPR_DRIVER 0x29           /* 41 HPR driver */
+#define TLV320AIC3100_REG_SPK_DRIVER 0x2A           /* 42 speaker driver */
+#define TLV320AIC3100_REG_HP_DRIVER_CTRL 0x2C       /* 44 headphone driver control */
+#define TLV320AIC3100_REG_MICBIAS 0x2E              /* 46 MICBIAS */
+#define TLV320AIC3100_REG_MIC_PGA 0x2F              /* 47 microphone PGA gain */
+#define TLV320AIC3100_REG_MIC_PGA_P 0x30            /* 48 MIC PGA P-terminal select */
+#define TLV320AIC3100_REG_MIC_PGA_M 0x31            /* 49 MIC PGA M-terminal select */
+#define TLV320AIC3100_REG_INPUT_CM 0x32             /* 50 input common-mode */
 
-// IRQ Flag bits
-#define TLV320AIC3100_IRQ_HPL_SHORT 0x80
-#define TLV320AIC3100_IRQ_HPR_SHORT 0x40
-#define TLV320AIC3100_IRQ_BUTTON_PRESS 0x20
-#define TLV320AIC3100_IRQ_HEADSET_DETECT 0x10
-#define TLV320AIC3100_IRQ_LEFT_DRC 0x08
-#define TLV320AIC3100_IRQ_RIGHT_DRC 0x04
+/* Page 3: only register 16 is defined. */
+#define TLV320AIC3100_REG_TIMER_MCLK_DIV 0x10       /* 16 timer / debounce MCLK divider */
+
+/* Page 8: DAC coefficient buffer A. Remaining words are coefficient RAM. */
+#define TLV320AIC3100_REG_DAC_COEFF_BUF_CTRL 0x01
+
+/*
+ * Page 0 registers 44 and 46, DAC interrupt flags.
+ * D6 is reserved on this mono codec (there is no separate HPR short flag).
+ * Headphone short status is page 1 register 31 bit D0.
+ */
+#define TLV320AIC3100_IRQ_HPL_SHORT 0x80            /* D7 HPL or class-D short */
+#define TLV320AIC3100_IRQ_BUTTON_PRESS 0x20         /* D5 headset button */
+#define TLV320AIC3100_IRQ_HEADSET_DETECT 0x10       /* D4 headset insert/remove */
+#define TLV320AIC3100_IRQ_LEFT_DRC 0x08             /* D3 left DAC above DRC threshold */
+#define TLV320AIC3100_IRQ_RIGHT_DRC 0x04            /* D2 right DAC above DRC threshold */
+#define TLV320AIC3100_IRQ_DAC_PRB 0x02              /* D1 live DAC PRB interrupt (reg 46 only) */
+#define TLV320AIC3100_IRQ_DAC_PRB_AUX 0x01          /* D0 live DAC PRB aux interrupt (reg 46 only) */
 
 // Type definitions
 typedef enum {
@@ -162,6 +214,8 @@ typedef enum {
     TLV320AIC3100_CDIV_CLKIN_PLL = 0b011,
     TLV320AIC3100_CDIV_CLKIN_DAC = 0b100,
     TLV320AIC3100_CDIV_CLKIN_DAC_MOD = 0b101,
+    TLV320AIC3100_CDIV_CLKIN_ADC = 0b110,
+    TLV320AIC3100_CDIV_CLKIN_ADC_MOD = 0b111,
 } tlv320aic3100_cdiv_clkin_t;
 
 typedef enum {
@@ -186,8 +240,11 @@ typedef enum {
     TLV320_GPIO1_CLKOUT = 0b0100,
     TLV320_GPIO1_INT1 = 0b0101,
     TLV320_GPIO1_INT2 = 0b0110,
-    TLV320_GPIO1_BCLK_OUT = 0b1000,
-    TLV320_GPIO1_WCLK_OUT = 0b1001,
+    TLV320_GPIO1_ADC_WCLK = 0b0111,
+    TLV320_GPIO1_BCLK_OUT = 0b1000,          /* secondary BCLK */
+    TLV320_GPIO1_WCLK_OUT = 0b1001,          /* secondary WCLK */
+    TLV320_GPIO1_ADC_MOD_CLK = 0b1010,
+    TLV320_GPIO1_DIG_MIC_DOUT = 0b1011,      /* secondary DOUT for the digital mic */
 } tlv320_gpio1_mode_t;
 
 typedef enum {
@@ -274,8 +331,10 @@ typedef enum {
 } tlv320_spk_gain_t;
 
 typedef enum {
-    TLV320AIC3100_BCLK_SRC_DAC_CLK = 0,
-    TLV320AIC3100_BCLK_SRC_DAC_MOD_CLK = 1,
+    TLV320AIC3100_BCLK_SRC_DAC_CLK = 0b00,
+    TLV320AIC3100_BCLK_SRC_DAC_MOD_CLK = 0b01,
+    TLV320AIC3100_BCLK_SRC_ADC_CLK = 0b10,
+    TLV320AIC3100_BCLK_SRC_ADC_MOD_CLK = 0b11,
 } tlv320aic3100_bclk_src_t;
 
 // Device structure
@@ -1251,8 +1310,9 @@ bool tlv320_is_spk_gain_applied(tlv320aic3100_t *dev) {
 bool tlv320_is_headphone_shorted(tlv320aic3100_t *dev) {
     if (!set_page(dev, 1)) return false;
     
-    uint8_t flags = tlv320_read_irq_flags(dev, false);
-    return (flags & (TLV320AIC3100_IRQ_HPL_SHORT | TLV320AIC3100_IRQ_HPR_SHORT)) != 0;
+    uint8_t val;
+    if (!read_bits(dev, TLV320AIC3100_REG_HP_DRIVERS, 0, 1, &val)) return false;
+    return (val != 0);
 }
 
 bool tlv320_enable_speaker(tlv320aic3100_t *dev, bool en) {

@@ -93,7 +93,25 @@ static bool8 audio_get_headset_ptt(void);
  * applies current_volume via audio_amp_set_volume(). Assumes I2C1 is already
  * initialized. Only 8 kHz AUDIO_SAMPLE_RATE is fully supported.
  */
-static void audio_codec_init(u8 default_volume);
+static void audio_init(u8 default_volume);
+
+/**
+ * @brief Enable or disable the onboard speaker (class-D) path.
+ *
+ * Enable routes both DACs into the mixers, powers the class-D amplifier,
+ * sets the +6 dB driver gain, and routes the left mixer to the speaker at 0 dB.
+ * Disable mutes and powers down the class-D driver and leaves the DAC mixers
+ * routed so the headphone path can stay active.
+ */
+static void audio_speaker_path(bool8 enable);
+
+/**
+ * @brief Enable or disable the headphone path. Only the left driver is used.
+ *
+ * Enable routes the left DAC into the left mixer, powers HPL as a headphone
+ * driver at 0 dB, and leaves HPR powered down. Disable mutes and powers down HPL.
+ */
+static void audio_headphone_path(bool8 enable);
 
 #endif /* !defined(MOCK_RADIO) */
 
@@ -155,7 +173,38 @@ static bool8 audio_get_headset_ptt(void){
     return (audio_data.ptt_debounce & 0b00000111) == 7;
 }
 
-static void audio_codec_init(u8 default_volume){
+static void audio_set_route_speaker_path(bool8 enable){
+    if(enable){
+        /* Both DACs feed the mixers. The class-D amp takes the left mixer. */
+        tlv320_configure_analog_inputs(&audio_data.audioamp, TLV320_DAC_ROUTE_MIXER, TLV320_DAC_ROUTE_MIXER, false, false, false, false);
+        tlv320_enable_speaker(&audio_data.audioamp, true);
+        tlv320_configure_spk_pga(&audio_data.audioamp, TLV320_SPK_GAIN_6DB, true);
+        tlv320_set_spk_volume(&audio_data.audioamp, true, 0);
+        return;
+    }
+    tlv320_configure_spk_pga(&audio_data.audioamp, TLV320_SPK_GAIN_6DB, false);
+    tlv320_set_spk_volume(&audio_data.audioamp, false, 0);
+    tlv320_enable_speaker(&audio_data.audioamp, false);
+}
+
+static void audio_set_route_headset_path(bool8 enable){
+    if(enable){
+        /* Left channel only. HPR is not connected on this board. */
+        tlv320_configure_analog_inputs(&audio_data.audioamp, TLV320_DAC_ROUTE_MIXER, TLV320_DAC_ROUTE_NONE, false, false, false, false);
+        tlv320_headphone_lineout(&audio_data.audioamp, false, false);
+        tlv320_configure_headphone_driver(&audio_data.audioamp, true, false, TLV320_HP_COMMON_1_35V, false);
+        tlv320_configure_hpl_pga(&audio_data.audioamp, 9, true);
+        tlv320_set_hpl_volume(&audio_data.audioamp, true, 0);
+        tlv320_configure_hpr_pga(&audio_data.audioamp, 9, false);
+        tlv320_set_hpr_volume(&audio_data.audioamp, false, 0);
+        return;
+    }
+    tlv320_configure_hpl_pga(&audio_data.audioamp, 0, false);
+    tlv320_set_hpl_volume(&audio_data.audioamp, false, 0);
+    tlv320_configure_headphone_driver(&audio_data.audioamp, false, false, TLV320_HP_COMMON_1_35V, false);
+}
+
+static void audio_init(u8 default_volume){
     //init headset GPIO
     gpio_set_dir(pin_headset_conn, GPIO_IN);
     gpio_set_dir(pin_headset_ptt, GPIO_IN);
@@ -205,9 +254,6 @@ static void audio_codec_init(u8 default_volume){
     // For 12MHz MCLK, divider of 12 gives ~1MHz timer clock for beep generator
     // Per TLV320AIC3100 datasheet Section 7.4.3
     tlv320_config_delay_divider(&audio_data.audioamp, true, 12);
-    // Route DAC to speaker mixer (not headphone)
-    tlv320_configure_analog_inputs(&audio_data.audioamp, TLV320_DAC_ROUTE_MIXER, TLV320_DAC_ROUTE_MIXER, false, false, false, false);
-    sleep_ms(50);
     // Power on DAC
     // Enable DAC data path - both channels on, normal routing
     tlv320_set_dac_data_path(&audio_data.audioamp, true, true, TLV320_DAC_PATH_NORMAL, TLV320_DAC_PATH_NORMAL, TLV320_VOLUME_STEP_2SAMPLE);
@@ -216,13 +262,8 @@ static void audio_codec_init(u8 default_volume){
     // Set DAC digital volume (0dB for left and right channels)
     tlv320_set_channel_volume(&audio_data.audioamp, false, 0);  // Left channel 0dB
     tlv320_set_channel_volume(&audio_data.audioamp, true, 0);   // Right channel 0dB
-    // Enable speaker amplifier
-    tlv320_enable_speaker(&audio_data.audioamp, true);
-    // Configure speaker driver - gain and unmute
-    // TLV320_SPK_GAIN_6DB = +6dB gain stage
-    tlv320_configure_spk_pga(&audio_data.audioamp, TLV320_SPK_GAIN_6DB, true);
-    // Set speaker analog volume - route enabled, 0dB gain
-    tlv320_set_spk_volume(&audio_data.audioamp, true, 0);
+    audio_set_route_speaker_path(true);
+    audio_set_route_headset_path(false);
     tlv320_set_bclk_offset(&audio_data.audioamp, 1);
     // Wait for output drivers to stabilize
     sleep_ms(50);

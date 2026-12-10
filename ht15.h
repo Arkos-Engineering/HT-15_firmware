@@ -746,7 +746,7 @@ HT15_EXPORT bool8 ht15_initalize(void){
     printf("initalize rf\n");
     rf_init();
     printf("initalize audio codec\n");
-    audio_codec_init(current_volume);
+    audio_init(current_volume);
     printf("initalize mic\n");
     mic_init(AUDIO_MIC_OVERSAMPLING_RATIO*AUDIO_SAMPLE_RATE);
     printf("initalize onboard flash\n");
@@ -1108,7 +1108,7 @@ HT15_EXPORT bool8 ht15_run(void){
     multicore_launch_core1(ht15_run_realtime_core);
     htui_state ui_state;
     u32 settings_button_id = 0;
-    bool8 last_headset_connected = false;
+    bool8 last_headset_connected = false; // the audio_init() expects the headset to be disconnected at first
     u32 info_id = 0;
     u32 info_id2 = 0;
     bool8 in_settings = false;
@@ -1124,11 +1124,13 @@ HT15_EXPORT bool8 ht15_run(void){
         if(last_headset_connected != audio_get_headset_attached()){
             last_headset_connected = !last_headset_connected;
             if(last_headset_connected){
-                //TODO configure audio path to external mic/speaker
+                audio_set_route_headset_path(true);
+                audio_set_route_speaker_path(false);
                 printf("Headset Connected\n");
             } else{
-                //TODO configure audio path to onboard mic/speaker
-                printf("Headset Disonnected\n");
+                audio_set_route_headset_path(false);
+                audio_set_route_speaker_path(true);
+                printf("Headset Disconnected\n");
             }
         }
         _ht_poll_input(&ht);
