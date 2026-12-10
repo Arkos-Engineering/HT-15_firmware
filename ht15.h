@@ -56,9 +56,9 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #include"pico_ssd1681.h"
 
-#define PICO_TLV320DAC3100_IMPLEMENTATION
+#define PICO_TLV320AIC3100_IMPLEMENTATION
 
-#include "pico_tlv320dac3100.h"
+#include "pico_tlv320aic3100.h"
 
 #define RFMODULE_2M70CM_IMPLEMENTATION
 

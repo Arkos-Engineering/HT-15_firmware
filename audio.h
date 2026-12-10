@@ -4,7 +4,7 @@
 #include "definitions.h"
 
 typedef struct {
-    tlv320dac3100_t audioamp;
+    tlv320aic3100_t audioamp;
     u8 ptt_debounce;
     u8 headset_conn_debounce;
 } audio_t;
@@ -164,16 +164,16 @@ static void audio_codec_init(u8 default_volume){
     // init I2S PIO block
     audio_codec_I2S_init(AUDIO_SAMPLE_RATE*AUDIO_CODEC_OVERSAMPLING_RATIO);
     audio_amp_reset_hard();
-    // Initialize TLV320DAC3100 audio amplifier over I2C and init audio_config->audioamp
+    // Initialize TLV320AIC3100 audio amplifier over I2C and init audio_config->audioamp
     tlv320_init(&audio_data.audioamp, i2c1, audioamp_i2c_address);
     audio_start_system_clock();
     // Set DAC processing block (PRB_P25 supports beep generator)
     tlv320_set_dac_processing_block(&audio_data.audioamp, 25);
     // Set PLL clock input to MCLK (12MHz from RP2350)
-    tlv320_set_pll_clock_input(&audio_data.audioamp, TLV320DAC3100_PLL_CLKIN_BCLK);
+    tlv320_set_pll_clock_input(&audio_data.audioamp, TLV320AIC3100_PLL_CLKIN_BCLK);
     sleep_ms(10);
     // Set codec clock input to PLL (12MHz from RP2350)
-    tlv320_set_codec_clock_input(&audio_data.audioamp, TLV320DAC3100_CODEC_CLKIN_PLL);
+    tlv320_set_codec_clock_input(&audio_data.audioamp, TLV320AIC3100_CODEC_CLKIN_PLL);
     if(AUDIO_SAMPLE_RATE != 8*KHZ){
         printf("Sample rates other than 8KHZ are currently not supported by the audio codec. Defaulting to 8KHZ. Some things may not work as expected");
     }
@@ -184,7 +184,7 @@ static void audio_codec_init(u8 default_volume){
     //PLL_CLK = CLK_IN * (R*(J+(D/10000)))/P
     tlv320_set_pll_values(&audio_data.audioamp, 1, 16, 12, 0); // Set PLL to 98.304MHz
     tlv320_power_pll(&audio_data.audioamp, true);
-    // tlv320_set_codec_clock_input(&audio_data.audioamp, TLV320DAC3100_CODEC_CLKIN_BCLK);
+    // tlv320_set_codec_clock_input(&audio_data.audioamp, TLV320AIC3100_CODEC_CLKIN_BCLK);
     // if(AUDIO_SAMPLE_RATE != 8*KHZ){
     //      printf("Sample rates other than 8KHZ are currently not supported by the audio codec. Defaulting to 8KHZ. Some things may not work as expected");
     // }
@@ -193,17 +193,17 @@ static void audio_codec_init(u8 default_volume){
     // tlv320_set_dosr(&audio_data.audioamp, 64);
     // Configure codec interface - I2S, 32-bit, codec is slave
     // IMPORTANT: Must be set BEFORE configuring BCLK dividers per datasheet power-up sequence
-    tlv320_set_codec_interface(&audio_data.audioamp, TLV320DAC3100_FORMAT_I2S, TLV320DAC3100_DATA_LEN_32, false, false);
+    tlv320_set_codec_interface(&audio_data.audioamp, TLV320AIC3100_FORMAT_I2S, TLV320AIC3100_DATA_LEN_32, false, false);
     // Configure BCLK generation:
     // tlv320_set_bclk_n(&audio_data.audioamp, true, 1);  // Enable BCLK divider with N=1
     // Configure BCLK output behavior (Page 1, Reg 0x1D):
     // - invert_bclk=false: normal polarity
     // - active_when_powered_down=true: keep BCLK running
     // - source=DAC_MOD_CLK: derive from DAC_MOD_CLK (2MHz) for cleaner division
-    // tlv320_set_bclk_config(&audio_data.audioamp, false, false, TLV320DAC3100_BCLK_SRC_DAC_MOD_CLK);
+    // tlv320_set_bclk_config(&audio_data.audioamp, false, false, TLV320AIC3100_BCLK_SRC_DAC_MOD_CLK);
     // Configure timer/delay clock divider (Page 3, Reg 16)
     // For 12MHz MCLK, divider of 12 gives ~1MHz timer clock for beep generator
-    // Per TLV320DAC3100 datasheet Section 7.4.3
+    // Per TLV320AIC3100 datasheet Section 7.4.3
     tlv320_config_delay_divider(&audio_data.audioamp, true, 12);
     // Route DAC to speaker mixer (not headphone)
     tlv320_configure_analog_inputs(&audio_data.audioamp, TLV320_DAC_ROUTE_MIXER, TLV320_DAC_ROUTE_MIXER, false, false, false, false);
