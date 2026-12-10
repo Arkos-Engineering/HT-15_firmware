@@ -7,6 +7,15 @@ typedef struct {
     tlv320aic3100_t audioamp;
     u8 ptt_debounce;
     u8 headset_conn_debounce;
+    f32 input_highpass;
+    f32 input_antialias;
+    f32 input_level;
+    f32 input_peak_gain;
+    i32 input_oversample[AUDIO_MIC_OVERSAMPLING_RATIO];
+    f32 output_highpass;
+    f32 output_deemphasis;
+    f32 output_lowpass;
+    f32 output_level;
 } audio_t;
 
 /**
@@ -30,6 +39,21 @@ static f32 calculate_volume(u8 volume);
  * @param volume_db     Beep level in dB (0 max, -61 min); both channels.
  */
 static void audio_beep(u16 frequency_hz, u16 duration_ms, i8 volume_db);
+
+/**
+ * @brief Read the microphone and return one processed PCM sample.
+ *
+ * Oversamples, highpasses, then runs gain, AGC, and the peak limiter.
+ * When add_tone is set, mixes a sine at tone_hz using time_us as the phase clock.
+ *
+ * @return  Sample in the int32 full-scale range.
+ */
+static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us);
+
+/**
+ * @brief Filter one PCM sample and write it to both playback channels.
+ */
+static void audio_play_sample(i32 sample);
 
 #if !defined(MOCK_RADIO)
 
@@ -87,7 +111,7 @@ static bool8 audio_get_headset_attached(void);
 static bool8 audio_get_headset_ptt(void);
 
 /**
- * @brief Bring up headset GPIOs, codec I2S, MCLK, and TLV320 for 8 kHz play.
+ * @brief Bring up headset GPIOs, mic and codec I2S, MCLK, and TLV320 for 8 kHz.
  *
  * Resets the amp, inits I2C TLV320, configures PLL/DAC/speaker path, then
  * applies current_volume via audio_amp_set_volume(). Assumes I2C1 is already
@@ -103,15 +127,15 @@ static void audio_init(u8 default_volume);
  * Disable mutes and powers down the class-D driver and leaves the DAC mixers
  * routed so the headphone path can stay active.
  */
-static void audio_speaker_path(bool8 enable);
+static void audio_set_route_speaker_path(bool8 enable);
 
 /**
  * @brief Enable or disable the headphone path. Only the left driver is used.
  *
  * Enable routes the left DAC into the left mixer, powers HPL as a headphone
- * driver at 0 dB, and leaves HPR powered down. Disable mutes and powers down HPL.
+ * driver, and leaves HPR powered down. Disable mutes and powers down HPL.
  */
-static void audio_headphone_path(bool8 enable);
+static void audio_set_route_headset_path(bool8 enable);
 
 #endif /* !defined(MOCK_RADIO) */
 
@@ -124,6 +148,10 @@ static void audio_headphone_path(bool8 enable);
 static f32 calculate_volume(u8 volume){ return ((f32)volume * 0.619191f) - 61.0f; }
 
 #if !defined(MOCK_RADIO)
+
+#include "audio_toolkit.h"
+#include "ht15_i2s_mic_in.pio.h"
+#include "ht15_i2s_codec_io.pio.h"
 
 audio_t audio_data;
 
@@ -163,6 +191,24 @@ static void audio_codec_I2S_init(u32 sample_rate){
     printf("Codec I2S failed to init. Could not fit program in PIO memory");
 }
 
+static void audio_mic_i2s_init(u32 sample_rate){
+    /* Mic base pin is BCLK. Codec base pin is DO. The two pinouts differ. */
+    u32 sample_depth = 32;
+    f32 clock_div = ((float)PROCESSOR_CLOCK_MHZ * MHZ)/((float)(sample_depth * sample_rate * 8 * 2));
+    i8 offset = pio_add_program(I2S_MIC_PIO, &ht15_i2s_mic_in_program);
+    if(offset >= 0){
+        ht15_i2s_mic_in_program_init(I2S_MIC_PIO, I2S_MIC_SM, offset, pin_mic_scl, clock_div);
+        printf("Mic I2S initialized successfully with clock divider of %f!\n", clock_div);
+        return;
+    }
+    printf("Mic failed to init. Could not fit program in PIO memory");
+}
+
+static i32 audio_read_mic(void){
+    /* 24-bit sample packed in the top of a 32-bit word. Arithmetic shift keeps the sign. */
+    return ((i32)ht15_i2s_mic_get_one_sample_raw_blocking()) >> 8;
+}
+
 static bool8 audio_get_headset_attached(void){
     audio_data.headset_conn_debounce = (audio_data.headset_conn_debounce << 1) | (!gpio_get(pin_headset_conn) & 0b00000001);
     return (audio_data.headset_conn_debounce & 0b00000111) == 7;
@@ -185,6 +231,51 @@ static void audio_set_route_speaker_path(bool8 enable){
     tlv320_configure_spk_pga(&audio_data.audioamp, TLV320_SPK_GAIN_6DB, false);
     tlv320_set_spk_volume(&audio_data.audioamp, false, 0);
     tlv320_enable_speaker(&audio_data.audioamp, false);
+}
+
+static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us){
+    u32 input_rate = AUDIO_SAMPLE_RATE * AUDIO_MIC_OVERSAMPLING_RATIO;
+    for(i8 i = 0; i < AUDIO_MIC_OVERSAMPLING_RATIO; i++){
+        i32 mic_s = audio_read_mic();
+        audio_data.input_oversample[i] = audio_toolkit_lowpass_filter_i32(&audio_data.input_antialias, mic_s, 3000, input_rate);
+    }
+    i32 sample = audio_toolkit_oversample_i32(audio_data.input_oversample, AUDIO_MIC_OVERSAMPLING_RATIO);
+    sample = audio_toolkit_highpass_filter_i32(&audio_data.input_highpass, sample, 300, AUDIO_SAMPLE_RATE);
+    sample = audio_toolkit_gain_i32(sample, 0.0f);
+    /*
+     * Process ~20 dB below the peak ceiling so the chain has headroom:
+     * AGC holds average near −34; speech crests then hit the −24 limiter.
+     * max makeup must be >0 or a quiet mic never reaches the limiter and
+     * the final +23 dB still leaves the sample near empty.
+     */
+    sample = audio_toolkit_autogain_i32(&audio_data.input_level, sample,
+        -38.0f, /* target average — ~10 dB under peak ceiling */
+        -60.0f, /* min gain — pull down hard when close */
+        56.0f,  /* max makeup when quiet / far */
+        0.020f, /* attack */
+        0.100f, /* release */
+        AUDIO_SAMPLE_RATE);
+    /* Hold peaks at −24 dBFS, then +23 dB → −1 dBFS. */
+    sample = audio_toolkit_peak_limiter_i32(&audio_data.input_peak_gain, sample,
+        -24.0f, /* threshold */
+        0.00f,  /* attack */
+        0.050f, /* release */
+        AUDIO_SAMPLE_RATE);
+    sample = audio_toolkit_gain_i32(sample, 23.0f);
+    if(add_tone){
+        sample = audio_toolkit_add_i32(sample, audio_toolkit_generate_tone_i32(tone_hz, time_us));
+    }
+    return sample;
+}
+
+static void audio_play_sample(i32 sample){
+    /* 300 Hz highpass, 75 µs deemphasis (2122 Hz), then a 3400 Hz voice lowpass. */
+    sample = audio_toolkit_highpass_filter_i32(&audio_data.output_highpass, sample, 300, AUDIO_SAMPLE_RATE);
+    sample = audio_toolkit_lowpass_filter_i32(&audio_data.output_deemphasis, sample, 2122, AUDIO_SAMPLE_RATE);
+    sample = audio_toolkit_lowpass_filter_i32(&audio_data.output_lowpass, sample, 3400, AUDIO_SAMPLE_RATE);
+    sample = audio_toolkit_autogain_i32(&audio_data.output_level, sample, -9.0f, -12.0f, 12.0f, 0.01f, 0.2f, AUDIO_SAMPLE_RATE);
+    ht15_i2s_codec_io_put_one_sample_raw_blocking(sample); //L
+    ht15_i2s_codec_io_put_one_sample_raw_blocking(sample); //R
 }
 
 static void audio_set_route_headset_path(bool8 enable){
@@ -268,6 +359,25 @@ static void audio_init(u8 default_volume){
     // Wait for output drivers to stabilize
     sleep_ms(50);
     audio_amp_set_volume(default_volume);
+    audio_mic_i2s_init(AUDIO_SAMPLE_RATE * AUDIO_MIC_OVERSAMPLING_RATIO);
+    /* Peak limiter gain must start at 1. AGC and the highpass seed from one mic sample. */
+    audio_data.input_peak_gain = 1.0f;
+    i32 seed = audio_read_mic();
+    audio_data.input_highpass = (f32)seed;
+    audio_data.input_antialias = (f32)seed;
+}
+
+#else
+
+static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us){
+    (void)add_tone;
+    (void)tone_hz;
+    (void)time_us;
+    return 0;
+}
+
+static void audio_play_sample(i32 sample){
+    (void)sample;
 }
 
 #endif /* !defined(MOCK_RADIO) */

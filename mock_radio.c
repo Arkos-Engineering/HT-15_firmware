@@ -261,25 +261,9 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
     return 1;
 }
 
-static inline u32 ht15_i2s_mic_get_one_sample_raw_blocking(void){
-    return 0;
-}
-static inline void ht15_i2s_codec_io_put_one_sample_raw_blocking(i32 data){
-}
 u32 selected_channel_khz = 439000;
 static i8 encoder_get_difference(){ return 0; }
 void mutex_enter_blocking(mutex_t *mtx){}
-
-static inline i32 audio_toolkit_generate_tone_i32(u16 tone_hz, u64 current_time_us){return 1;}
-static inline i32 audio_toolkit_highpass_filter_i32(f32 *tracker, i32 input_sample, u16 cutoff_frequency, u32 sample_rate){return 1;}
-static inline i32 audio_toolkit_lowpass_filter_i32(f32 *tracker, i32 input_sample, u16 cutoff_frequency, u32 sample_rate){return 1;}
-static inline i32 audio_toolkit_oversample_i32(i32 *samples, u16 sample_count){return 1;}
-static inline i32 audio_toolkit_gain_i32(i32 input_sample, f32 gain_db){return 1;}
-static inline i32 audio_toolkit_autogain_i32(f32 *tracker, i32 input_sample, f32 target_dbfs, f32 min_gain_db, f32 max_gain_db, f32 attack_tau_s, f32 release_tau_s, u32 sample_rate){ return 1; }
-static inline i32 audio_toolkit_peak_limiter_i32(f32 *gain_tracker, i32 input_sample, f32 threshold_dbfs, f32 attack_tau_s, f32 release_tau_s, u32 sample_rate){ return 1; }
-static inline i32 audio_toolkit_add_i32(i32 a, i32 b){ return 1; }
-static inline f32 audio_toolkit_db_to_linear(f32 db){return 1;}
-static inline f32 audio_toolkit_linear_to_db(f32 linear){return 1;}
 
 //c_str const font = "internal_font";
 //fat_str fonts[] = {

@@ -48,10 +48,6 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #include "util.h"
 
-#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
-
-#include "audio_toolkit.h"
-
 #define PICO_SSD1681_IMPLEMENTATION
 
 #include"pico_ssd1681.h"
@@ -68,16 +64,6 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #include "pico_mx25l25645.h"
 #include "quadrature_encoder.pio.h"
-
-#define PICO_I2S_MIC_IMPLEMENTATION
-// Looks like we are going to have to rewire the PCB. This PIO library needs DIN, BCLK, WORDSELECT in that order. on the mic I need to swap SCL and SDO. On the codec, I need to swap SDI, SDO
-// #include "pico_i2s.h"
-
-#include "ht15_i2s_mic_in.pio.h"
-
-#define PICO_I2S_CODEC_IMPLEMENTATION
-
-#include "ht15_i2s_codec_io.pio.h"
 
 mutex_t rfmodule_mutex;
 
@@ -560,18 +546,6 @@ static i8 encoder_get_difference(){
 }
 
 
-static void mic_init(u32 sample_rate){
-    u32 sample_depth = 32;
-    f32 clock_div = ((float)PROCESSOR_CLOCK_MHZ * MHZ)/((float)(sample_depth * sample_rate * 8 * 2));
-    i8 offset = pio_add_program(I2S_MIC_PIO, &ht15_i2s_mic_in_program);
-    if(offset >= 0){
-        ht15_i2s_mic_in_program_init(I2S_MIC_PIO, I2S_MIC_SM, offset, pin_mic_scl, clock_div);
-        printf("Mic I2S initialized successfully with clock divider of %f!\n", clock_div);
-        return;
-    }
-    printf("Mic failed to init. Could not fit program in PIO memory");
-}
-
 static inline void _ht_poll_input(ht_state * ht){
     u32 columns = array_size(button_power_pin);
     u32 rows = array_size(button_sense_pin);
@@ -664,6 +638,9 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 
 #endif /*!defined(MOCK_RADIO)*/
 
+#if !defined(MOCK_RADIO)
+#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
+#endif
 #define HT15_AUDIO_IMPLEMENTATION
 #include "audio.h"
 
@@ -747,8 +724,6 @@ HT15_EXPORT bool8 ht15_initalize(void){
     rf_init();
     printf("initalize audio codec\n");
     audio_init(current_volume);
-    printf("initalize mic\n");
-    mic_init(AUDIO_MIC_OVERSAMPLING_RATIO*AUDIO_SAMPLE_RATE);
     printf("initalize onboard flash\n");
     flash_init();
     flash_test(); /* one-shot before UI; do not run inside draw loop */
@@ -771,25 +746,6 @@ void ht15_run_realtime_core(void){
     bool8 up_pressed = false;
     bool8 down_pressed = false;
     u32 last_channel_khz = 0;
-    // f32 mic_gain_multiplier = .0000001;
-    u16 mic_highpass_cutoff_hz = 300;
-    u16 mic_lowpass_cutoff_hz = 3000;
-    f32 mic_gain_db = 0.0f; /* coarse; leave headroom for close-talk */
-    /* Cast to i32 before >> so sign extends (u32>>8 turns negative peaks into huge +vals). */
-    f32 mic_highpass_tracker = (f32)(((i32)ht15_i2s_mic_get_one_sample_raw_blocking()) >> 8);
-    f32 mic_lowpass_antialias_tracker = mic_highpass_tracker;
-    f32 mic_autogain_tracker = 0.0f;   /* AGC envelope; must start at 0 */
-    f32 mic_peak_limiter_gain = 1.0f;  /* peak limiter; must start at 1 */
-    i32 mic_oversample_buffer[AUDIO_MIC_OVERSAMPLING_RATIO];
-    i32 tx_audio_sample = 0;
-    /* NBFM audio: CFM soft bits → PCM. 75 µs de-emphasis is HAM FM standard. */
-    u16 speaker_highpass_cutoff_hz = 300;   /* CTCSS / DC reject */
-    u16 speaker_deemphasis_hz = 2122;       /* τ=75 µs → 1/(2π·75e-6) */
-    u16 speaker_lowpass_cutoff_hz = 3400;   /* voice band; keep above deemphasis */
-    f32 speaker_highpass_tracker = 0.0f;
-    f32 speaker_deemphasis_tracker = 0.0f;
-    f32 speaker_lowpass_tracker = 0.0f;
-    f32 speaker_limiter_tracker = 0.0f;
     i8 rx_cfm_last = 0;
     u32 rx_cfm_log_div = 0;
     u32 rx_squelch_div = 0;
@@ -800,8 +756,6 @@ void ht15_run_realtime_core(void){
     /* Idle ≈ −95 dBm on this board; close must sit above that or it never drops. */
     const i16 rx_squelch_open_dbm = -85;
     const i16 rx_squelch_close_dbm = -87;
-    i32 speaker_oversample_buffer[AUDIO_CODEC_OVERSAMPLING_RATIO];
-    i32 rx_audio_sample = 0;
     u64 realtime_cycle_count = 0;
     u64 loop_time_target_us = 1000000/realtime_loop_rate_hz;
     u16 slowest_loop_time_us = 0;
@@ -854,45 +808,12 @@ void ht15_run_realtime_core(void){
                 }
             }
         }
-        //tx
         if(rfmodule_state.is_keyed){
-            // Oversample the mic and convert the 32 bit value to a 24 bit (hardware samples at 24 but packs into 32). This oversampling can cause a block if the PIO FIFO is not already full. TODO DMA will solve this - Ben 07/14/2026
-            for(i8 i=0; i<AUDIO_MIC_OVERSAMPLING_RATIO; i++){
-                i32 mic_s = ((i32)ht15_i2s_mic_get_one_sample_raw_blocking()) >> 8; /* 24-bit, arithmetic */
-                mic_oversample_buffer[i] = audio_toolkit_lowpass_filter_i32(&mic_lowpass_antialias_tracker, mic_s, mic_lowpass_cutoff_hz, realtime_loop_rate_hz*AUDIO_MIC_OVERSAMPLING_RATIO);
-            }
-            tx_audio_sample = audio_toolkit_oversample_i32(mic_oversample_buffer, AUDIO_MIC_OVERSAMPLING_RATIO); // decimate (well, average) to finish the oversampling
-            tx_audio_sample = audio_toolkit_highpass_filter_i32(&mic_highpass_tracker, tx_audio_sample, mic_highpass_cutoff_hz, realtime_loop_rate_hz);
-            tx_audio_sample = audio_toolkit_gain_i32(tx_audio_sample, mic_gain_db);
-            /*
-             * Process ~20 dB below the peak ceiling so FX has headroom:
-             * AGC holds average near −34; speech crests then hit the −24 limiter.
-             * max makeup must be >0 or quiet mic never reaches the limiter and
-             * the final +23 dB still leaves CFM near empty (was the quiet-TX bug).
-             */
-            tx_audio_sample = audio_toolkit_autogain_i32(&mic_autogain_tracker, tx_audio_sample,
-                -38.0f, /* target average — ~10 dB under peak ceiling */
-                -60.0f, /* min gain — pull down hard when close */
-                56.0f,  /* max makeup when quiet / far */
-                0.020f, /* attack */
-                0.100f, /* release */
-                realtime_loop_rate_hz);
-            /* Hold peaks at −24 dBFS, then +23 dB → −1 dBFS into CFM. */
-            tx_audio_sample = audio_toolkit_peak_limiter_i32(&mic_peak_limiter_gain, tx_audio_sample,
-                -24.0f, /* threshold */
-                0.00f, /* attack */
-                0.050f, /* release */
-                realtime_loop_rate_hz);
-            tx_audio_sample = audio_toolkit_gain_i32(tx_audio_sample, 23.0f);
-            //add tone to audio to transmit
-            if(transmit_tone){
-                tx_audio_sample = audio_toolkit_add_i32(tx_audio_sample, audio_toolkit_generate_tone_i32(tone_hz, loop_target_end_us));
-            }
-            // printf("RF Module Keyed");
+            i32 tx_audio_sample = audio_get_sample(transmit_tone, tone_hz, loop_target_end_us);
             if(mutex_try_enter(&rfmodule_mutex, 0)){
                 /*
                  * CFM: f_offset = f_dev * cfm / 64, cfm in [-64,+63].
-                 * Linear map: 0 dBFS PCM → ±63. After −24 limiter and +23 dB,
+                 * Linear map: 0 dBFS PCM → ±63. After the −24 limiter and +23 dB,
                  * peaks sit at −1 dBFS → cfm ≈ ±56 (1 dB headroom under full
                  * deviation). Do NOT scale −1 dBFS up to ±63 — that burns the
                  * headroom and any overshoot hard-clips (flat-top) in CFM.
@@ -903,7 +824,7 @@ void ht15_run_realtime_core(void){
                 rfmodule_2m70cm_set_tx_data_raw(&rfmodule_state, (u8)(i8)cfm);
                 mutex_exit(&rfmodule_mutex);
             }
-        } else{ //rx
+        } else{
             /* Squelch ~125 Hz. side1 = monitor (force open). */
             if(++rx_squelch_div >= (u32)(realtime_loop_rate_hz / 125u)){
                 rx_squelch_div = 0;
@@ -936,7 +857,7 @@ void ht15_run_realtime_core(void){
                     }
                 }
             }
-            for(i8 i=0; i<AUDIO_CODEC_OVERSAMPLING_RATIO; i++){
+            for (i8 i=0; i<AUDIO_CODEC_OVERSAMPLING_RATIO; i++){
                 i8 cfm = rx_cfm_last;
                 /* Free-run at symbol rate; CLKEN_CFM on GPIO2 (IOCFG2=29) for later sync. */
                 if(mutex_enter_timeout_ms(&rfmodule_mutex, 2)){
@@ -950,21 +871,8 @@ void ht15_run_realtime_core(void){
                     f32 x = (f32)cfm / 48.0f;
                     if(x > 1.0f) x = 1.0f;
                     if(x < -1.0f) x = -1.0f;
-                    rx_audio_sample = (i32)(x * (f32)(INT32_MAX / 2));
-                    rx_audio_sample = audio_toolkit_highpass_filter_i32(&speaker_highpass_tracker, rx_audio_sample, speaker_highpass_cutoff_hz, realtime_loop_rate_hz);
-                    rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_deemphasis_tracker, rx_audio_sample, speaker_deemphasis_hz, realtime_loop_rate_hz);
-                    rx_audio_sample = audio_toolkit_lowpass_filter_i32(&speaker_lowpass_tracker, rx_audio_sample, speaker_lowpass_cutoff_hz, realtime_loop_rate_hz);
-                    /* Soft limiter only (max_gain 0 = no makeup with absolute clamp semantics). */
-                    rx_audio_sample = audio_toolkit_autogain_i32(&speaker_limiter_tracker, rx_audio_sample, -9.0f, -12.0f, 12.0f, 0.01f, 0.2f, realtime_loop_rate_hz);
-                } else {
-                    rx_audio_sample = 0;
-                    speaker_highpass_tracker = 0.0f;
-                    speaker_deemphasis_tracker = 0.0f;
-                    speaker_lowpass_tracker = 0.0f;
-                    speaker_limiter_tracker = 0.0f;
+                    audio_play_sample((i32)(x * (f32)(INT32_MAX / 2)));
                 }
-                ht15_i2s_codec_io_put_one_sample_raw_blocking(rx_audio_sample); //L
-                ht15_i2s_codec_io_put_one_sample_raw_blocking(rx_audio_sample); //R
                 if(++rx_cfm_log_div >= (u32)(realtime_loop_rate_hz * 5u)){
                     rx_cfm_log_div = 0;
                     printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu\n",
