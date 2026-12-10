@@ -1108,6 +1108,7 @@ HT15_EXPORT bool8 ht15_run(void){
     multicore_launch_core1(ht15_run_realtime_core);
     htui_state ui_state;
     u32 settings_button_id = 0;
+    bool8 last_headset_connected = false;
     u32 info_id = 0;
     u32 info_id2 = 0;
     bool8 in_settings = false;
@@ -1120,6 +1121,16 @@ HT15_EXPORT bool8 ht15_run(void){
     float rolling_average_loop_time_us = 0.0f;
     u64 loop_start_us = time_us_64();
     while(1){
+        if(last_headset_connected != audio_get_headset_attached()){
+            last_headset_connected = !last_headset_connected;
+            if(last_headset_connected){
+                //TODO configure audio path to external mic/speaker
+                printf("Headset Connected\n");
+            } else{
+                //TODO configure audio path to onboard mic/speaker
+                printf("Headset Disonnected\n");
+            }
+        }
         _ht_poll_input(&ht);
         /* TODO: we need to pass key state down through external modules.*/
         bool8 any_key_pressed = 0;
@@ -1209,7 +1220,7 @@ HT15_EXPORT bool8 ht15_run(void){
                 }
             }
         }
-        rf_transmit(selected_channel_khz*KHZ, true, 25, key_states[key_ptt] == key_state_pressed);
+        rf_transmit(selected_channel_khz*KHZ, true, 25, (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt());
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
         //control loop timing, track slowest loop time and rolling average for performance monitoring
