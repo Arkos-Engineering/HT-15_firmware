@@ -16,6 +16,11 @@ typedef struct {
     f32 output_deemphasis;
     f32 output_lowpass;
     f32 output_level;
+    f32 input_headset_lowpass;
+    u64 input_last_us;
+    volatile bool8 mic_external;
+    volatile bool8 mic_external_request;
+    bool8 input_reseed;
 } audio_t;
 
 /**
@@ -136,6 +141,35 @@ static void audio_set_route_speaker_path(bool8 enable);
  */
 static void audio_set_route_headset_path(bool8 enable);
 
+/**
+ * @brief Enable or disable the codec microphone input.
+ *
+ * The headset jack is AC-coupled to MIC1LM, with MICBIAS on that same node.
+ * Enable biases the mic at 2.5 V, routes MIC1LM single-ended into the PGA,
+ * powers the ADC, waits until the converter and PGA are ready, then unmutes.
+ * Disable mutes the ADC, lets that ramp finish, powers the ADC down, and
+ * drops the bias. NADC and MADC stay running.
+ */
+static void audio_set_route_headset_mic_path(bool8 enable);
+
+/**
+ * @brief Select the microphone that audio_get_sample reads.
+ *
+ * external false selects the onboard microphone. external true selects the
+ * headset microphone on the codec ADC and powers that input. false powers
+ * the codec microphone input back down.
+ */
+static void audio_set_mic_source(bool8 external);
+
+/**
+ * @brief Apply a pending microphone selection on the core that reads samples.
+ *
+ * Capture switches to the headset microphone only after that input is ready,
+ * and switches back to the onboard microphone before the headset input is
+ * powered down.
+ */
+static void audio_apply_mic_source(void);
+
 #endif /* !defined(MOCK_RADIO) */
 
 #endif /* HT15_AUDIO */
@@ -208,6 +242,53 @@ static i32 audio_read_mic(void){
     return ((i32)ht15_i2s_mic_get_one_sample_raw_blocking()) >> 8;
 }
 
+static void audio_drain_rx(PIO pio, uint sm){
+    while(!pio_sm_is_rx_fifo_empty(pio, sm)){
+        (void)pio_sm_get(pio, sm);
+    }
+}
+
+static i32 audio_read_headset_mic(void){
+    /* The mono ADC puts the same sample on both I2S slots. Keep one frame aligned. */
+    i32 sample = (i32)pio_sm_get_blocking(I2S_CODEC_PIO, I2S_CODEC_SM);
+    (void)pio_sm_get_blocking(I2S_CODEC_PIO, I2S_CODEC_SM);
+    /* The captured MSB is not the sample sign. Bits 30-0 hold the waveform, and
+     * bit 30 carries the sign for levels that fit in 31 bits. */
+    sample = (sample & 0x7FFFFFFF) | ((sample & 0x40000000) ? (i32)0x80000000 : 0);
+    /* Match the onboard microphone scale, which is a 24-bit value after >> 8. */
+    return sample >> 8;
+}
+
+static void audio_apply_mic_source(void){
+    bool8 want = audio_data.mic_external_request;
+    if(want == audio_data.mic_external) return;
+    if(want){
+        audio_drain_rx(I2S_CODEC_PIO, I2S_CODEC_SM);
+    } else {
+        audio_drain_rx(I2S_MIC_PIO, I2S_MIC_SM);
+    }
+    audio_data.input_level = 0.0f;
+    audio_data.input_peak_gain = 1.0f;
+    audio_data.input_reseed = true;
+    audio_data.mic_external = want;
+}
+
+static void audio_set_mic_source(bool8 external){
+    if(external){
+        /* Power and settle the headset input before capture is allowed to use it. */
+        audio_set_route_headset_mic_path(true);
+        audio_data.mic_external_request = true;
+        return;
+    }
+    /* Leave the headset input powered until capture has switched back. */
+    audio_data.mic_external_request = false;
+    u32 start = time_us_32();
+    while(audio_data.mic_external && (u32)(time_us_32() - start) < 50000u){
+        tight_loop_contents();
+    }
+    audio_set_route_headset_mic_path(false);
+}
+
 static bool8 audio_get_headset_attached(void){
     audio_data.headset_conn_debounce = (audio_data.headset_conn_debounce << 1) | (!gpio_get(pin_headset_conn) & 0b00000001);
     return (audio_data.headset_conn_debounce & 0b00000111) == 7;
@@ -233,12 +314,43 @@ static void audio_set_route_speaker_path(bool8 enable){
 }
 
 static i32 audio_get_sample(void){
-    u32 input_rate = AUDIO_SAMPLE_RATE * AUDIO_MIC_OVERSAMPLING_RATIO;
-    for(i8 i = 0; i < AUDIO_MIC_OVERSAMPLING_RATIO; i++){
-        i32 mic_s = audio_read_mic();
-        audio_data.input_oversample[i] = audio_toolkit_lowpass_filter_i32(&audio_data.input_antialias, mic_s, 3000, input_rate);
+    audio_apply_mic_source();
+    u64 now = time_us_64();
+    /* An unread FIFO keeps the samples from the moment it filled. Drop those
+     * when capture starts again, then take the next live frame. */
+    if(audio_data.input_last_us == 0 || (now - audio_data.input_last_us) > 1000u){
+        if(audio_data.mic_external){
+            audio_drain_rx(I2S_CODEC_PIO, I2S_CODEC_SM);
+        } else {
+            audio_drain_rx(I2S_MIC_PIO, I2S_MIC_SM);
+        }
+        audio_data.input_reseed = true;
+        audio_data.input_level = 0.0f;
+        audio_data.input_peak_gain = 1.0f;
     }
-    i32 sample = audio_toolkit_oversample_i32(audio_data.input_oversample, AUDIO_MIC_OVERSAMPLING_RATIO);
+    i32 sample;
+    if(audio_data.mic_external){
+        /* The codec ADC already delivers one sample per 8 kHz frame. */
+        sample = audio_read_headset_mic();
+        if(audio_data.input_reseed){
+            audio_data.input_headset_lowpass = (f32)sample;
+        }
+        sample = audio_toolkit_lowpass_filter_i32(&audio_data.input_headset_lowpass, sample, 3000, AUDIO_SAMPLE_RATE);
+    } else {
+        u32 input_rate = AUDIO_SAMPLE_RATE * AUDIO_MIC_OVERSAMPLING_RATIO;
+        for(i8 i = 0; i < AUDIO_MIC_OVERSAMPLING_RATIO; i++){
+            i32 mic_s = audio_read_mic();
+            if(audio_data.input_reseed && i == 0){
+                audio_data.input_antialias = (f32)mic_s;
+            }
+            audio_data.input_oversample[i] = audio_toolkit_lowpass_filter_i32(&audio_data.input_antialias, mic_s, 3000, input_rate);
+        }
+        sample = audio_toolkit_oversample_i32(audio_data.input_oversample, AUDIO_MIC_OVERSAMPLING_RATIO);
+    }
+    if(audio_data.input_reseed){
+        audio_data.input_highpass = (f32)sample;
+        audio_data.input_reseed = false;
+    }
     sample = audio_toolkit_highpass_filter_i32(&audio_data.input_highpass, sample, 300, AUDIO_SAMPLE_RATE);
     sample = audio_toolkit_gain_i32(sample, 0.0f);
     /*
@@ -261,6 +373,7 @@ static i32 audio_get_sample(void){
         0.050f, /* release */
         AUDIO_SAMPLE_RATE);
     sample = audio_toolkit_gain_i32(sample, 23.0f);
+    audio_data.input_last_us = time_us_64();
     return sample;
 }
 
@@ -291,6 +404,58 @@ static void audio_set_route_headset_path(bool8 enable){
     tlv320_configure_headphone_driver(&audio_data.audioamp, false, false, TLV320_HP_COMMON_1_35V, false);
 }
 
+/* Fixed headset PGA. 0 dB is the starting gain until a level measurement sets it. */
+#define AUDIO_HEADSET_MIC_PGA_DB 0.0f
+
+static void audio_wait_adc_ready(bool8 powered_want){
+    u32 start = time_us_32();
+    while((u32)(time_us_32() - start) < 20000u){
+        bool powered = false;
+        bool applied = false;
+        if(!tlv320_adc_powered(&audio_data.audioamp, &powered)) {
+            sleep_us(200);
+            continue;
+        }
+        if(powered_want){
+            (void)tlv320_mic_pga_gain_applied(&audio_data.audioamp, &applied);
+            if(powered && applied) return;
+        } else if(!powered){
+            return;
+        }
+        sleep_us(200);
+    }
+}
+
+static void audio_set_route_headset_mic_path(bool8 enable){
+    if(enable){
+        tlv320_config_micbias(&audio_data.audioamp, false, true, TLV320_MICBIAS_2_5V);
+        /* MIC1LP and MIC1RP are open on this board. Hold them at common mode. */
+        tlv320_set_input_common_mode(&audio_data.audioamp, true, true, false);
+        /* MIC1LM on the P terminal, common mode on the M terminal, both at 20 kΩ. */
+        tlv320_set_mic_pga_p(&audio_data.audioamp, TLV320_MIC_IN_OFF, TLV320_MIC_IN_OFF, TLV320_MIC_IN_20K);
+        tlv320_set_mic_pga_m(&audio_data.audioamp, TLV320_MIC_IN_20K, TLV320_MIC_IN_OFF);
+        tlv320_configure_mic_pga(&audio_data.audioamp, AUDIO_HEADSET_MIC_PGA_DB, true);
+        tlv320_set_adc_agc(&audio_data.audioamp, false);
+        tlv320_set_adc_coarse_volume(&audio_data.audioamp, 0.0f);
+        tlv320_set_adc_fine_volume(&audio_data.audioamp, true, 0);
+        tlv320_power_adc(&audio_data.audioamp, true);
+        /* Bias reaches the jack through R46. Wait for the electret, ADC, and PGA. */
+        sleep_ms(5);
+        audio_wait_adc_ready(true);
+        tlv320_set_adc_fine_volume(&audio_data.audioamp, false, 0);
+        return;
+    }
+    tlv320_set_adc_fine_volume(&audio_data.audioamp, true, 0);
+    sleep_ms(2);
+    tlv320_configure_mic_pga(&audio_data.audioamp, AUDIO_HEADSET_MIC_PGA_DB, false);
+    tlv320_power_adc(&audio_data.audioamp, false);
+    audio_wait_adc_ready(false);
+    tlv320_set_mic_pga_p(&audio_data.audioamp, TLV320_MIC_IN_OFF, TLV320_MIC_IN_OFF, TLV320_MIC_IN_OFF);
+    tlv320_set_mic_pga_m(&audio_data.audioamp, TLV320_MIC_IN_OFF, TLV320_MIC_IN_OFF);
+    tlv320_set_input_common_mode(&audio_data.audioamp, true, true, true);
+    tlv320_config_micbias(&audio_data.audioamp, false, false, TLV320_MICBIAS_OFF);
+}
+
 static void audio_init(u8 default_volume){
     //init headset GPIO
     gpio_set_dir(pin_headset_conn, GPIO_IN);
@@ -317,6 +482,9 @@ static void audio_init(u8 default_volume){
     tlv320_set_ndac(&audio_data.audioamp, true, 12);
     tlv320_set_mdac(&audio_data.audioamp, true, 8);
     tlv320_set_dosr(&audio_data.audioamp, 128);
+    tlv320_set_nadc(&audio_data.audioamp, true, 12);
+    tlv320_set_madc(&audio_data.audioamp, true, 8);
+    tlv320_set_aosr(&audio_data.audioamp, 128);
     //PLL_CLK = CLK_IN * (R*(J+(D/10000)))/P
     tlv320_set_pll_values(&audio_data.audioamp, 1, 16, 12, 0); // Set PLL to 98.304MHz
     tlv320_power_pll(&audio_data.audioamp, true);
@@ -351,6 +519,12 @@ static void audio_init(u8 default_volume){
     tlv320_set_channel_volume(&audio_data.audioamp, true, 0);   // Right channel 0dB
     audio_set_route_speaker_path(true);
     audio_set_route_headset_path(false);
+    /* Keep VOL/MICDET from driving DAC volume. The pin shares the mic node through R52. */
+    tlv320_config_vol_adc(&audio_data.audioamp, false, false, TLV320_VOL_HYST_NONE, TLV320_VOL_RATE_15_625HZ);
+    audio_data.mic_external = false;
+    audio_data.mic_external_request = false;
+    audio_data.input_reseed = true;
+    audio_set_route_headset_mic_path(false);
     tlv320_set_bclk_offset(&audio_data.audioamp, 1);
     // Wait for output drivers to stabilize
     sleep_ms(50);

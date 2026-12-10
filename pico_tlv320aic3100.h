@@ -323,6 +323,14 @@ typedef enum {
     TLV320_MICBIAS_AVDD = 0b11,
 } tlv320_micbias_volt_t;
 
+/* Microphone PGA input select. The resistance also scales the programmed gain. */
+typedef enum {
+    TLV320_MIC_IN_OFF = 0b00,
+    TLV320_MIC_IN_10K = 0b01,
+    TLV320_MIC_IN_20K = 0b10,
+    TLV320_MIC_IN_40K = 0b11,
+} tlv320_mic_input_t;
+
 typedef enum {
     TLV320_SPK_GAIN_6DB = 0b00,
     TLV320_SPK_GAIN_12DB = 0b01,
@@ -370,6 +378,12 @@ bool tlv320_set_mdac(tlv320aic3100_t *dev, bool enable, uint8_t val);
 bool tlv320_get_mdac(tlv320aic3100_t *dev, bool *enabled, uint8_t *val);
 bool tlv320_set_dosr(tlv320aic3100_t *dev, uint16_t val);
 bool tlv320_get_dosr(tlv320aic3100_t *dev, uint16_t *val);
+bool tlv320_set_nadc(tlv320aic3100_t *dev, bool enable, uint8_t val);
+bool tlv320_get_nadc(tlv320aic3100_t *dev, bool *enabled, uint8_t *val);
+bool tlv320_set_madc(tlv320aic3100_t *dev, bool enable, uint8_t val);
+bool tlv320_get_madc(tlv320aic3100_t *dev, bool *enabled, uint8_t *val);
+bool tlv320_set_aosr(tlv320aic3100_t *dev, uint16_t val);
+bool tlv320_get_aosr(tlv320aic3100_t *dev, uint16_t *val);
 bool tlv320_set_clkout_m(tlv320aic3100_t *dev, bool enable, uint8_t val);
 bool tlv320_get_clkout_m(tlv320aic3100_t *dev, bool *enabled, uint8_t *val);
 bool tlv320_set_bclk_n(tlv320aic3100_t *dev, bool enable, uint8_t val);
@@ -468,7 +482,17 @@ bool tlv320_config_vol_adc(tlv320aic3100_t *dev, bool pin_control, bool use_mclk
 float tlv320_read_vol_adc_db(tlv320aic3100_t *dev);
 bool tlv320_config_micbias(tlv320aic3100_t *dev, bool power_down, bool always_on,
                             tlv320_micbias_volt_t voltage);
-bool tlv320_set_input_common_mode(tlv320aic3100_t *dev, bool ain1_cm, bool ain2_cm);
+bool tlv320_set_input_common_mode(tlv320aic3100_t *dev, bool mic1lp_cm, bool mic1rp_cm, bool mic1lm_cm);
+bool tlv320_set_mic_pga_p(tlv320aic3100_t *dev, tlv320_mic_input_t mic1lp,
+                          tlv320_mic_input_t mic1rp, tlv320_mic_input_t mic1lm);
+bool tlv320_set_mic_pga_m(tlv320aic3100_t *dev, tlv320_mic_input_t cm, tlv320_mic_input_t mic1lm);
+bool tlv320_configure_mic_pga(tlv320aic3100_t *dev, float gain_db, bool enabled);
+bool tlv320_set_adc_fine_volume(tlv320aic3100_t *dev, bool mute, uint8_t fine_steps);
+bool tlv320_set_adc_coarse_volume(tlv320aic3100_t *dev, float gain_db);
+bool tlv320_set_adc_agc(tlv320aic3100_t *dev, bool enable);
+bool tlv320_power_adc(tlv320aic3100_t *dev, bool on);
+bool tlv320_adc_powered(tlv320aic3100_t *dev, bool *powered);
+bool tlv320_mic_pga_gain_applied(tlv320aic3100_t *dev, bool *applied);
 bool tlv320_config_delay_divider(tlv320aic3100_t *dev, bool use_mclk, uint8_t divider);
 
 // Low-level register access
@@ -839,6 +863,84 @@ bool tlv320_get_dosr(tlv320aic3100_t *dev, uint16_t *val) {
     uint16_t v = ((uint16_t)msb << 8) | lsb;
     *val = (v == 0) ? 1024 : v;
     
+    return true;
+}
+
+bool tlv320_set_nadc(tlv320aic3100_t *dev, bool enable, uint8_t val) {
+    if (!set_page(dev, 0)) return false;
+    if (val < 1 || val > 128) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_NADC, 7, 1, enable ? 1 : 0)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_NADC, 0, 7, val % 128)) return false;
+
+    return true;
+}
+
+bool tlv320_get_nadc(tlv320aic3100_t *dev, bool *enabled, uint8_t *val) {
+    if (!set_page(dev, 0)) return false;
+
+    if (enabled) {
+        uint8_t en;
+        if (!read_bits(dev, TLV320AIC3100_REG_NADC, 7, 1, &en)) return false;
+        *enabled = (en != 0);
+    }
+
+    if (val) {
+        uint8_t v;
+        if (!read_bits(dev, TLV320AIC3100_REG_NADC, 0, 7, &v)) return false;
+        *val = (v == 0) ? 128 : v;
+    }
+
+    return true;
+}
+
+bool tlv320_set_madc(tlv320aic3100_t *dev, bool enable, uint8_t val) {
+    if (!set_page(dev, 0)) return false;
+    if (val < 1 || val > 128) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_MADC, 7, 1, enable ? 1 : 0)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_MADC, 0, 7, val % 128)) return false;
+
+    return true;
+}
+
+bool tlv320_get_madc(tlv320aic3100_t *dev, bool *enabled, uint8_t *val) {
+    if (!set_page(dev, 0)) return false;
+
+    if (enabled) {
+        uint8_t en;
+        if (!read_bits(dev, TLV320AIC3100_REG_MADC, 7, 1, &en)) return false;
+        *enabled = (en != 0);
+    }
+
+    if (val) {
+        uint8_t v;
+        if (!read_bits(dev, TLV320AIC3100_REG_MADC, 0, 7, &v)) return false;
+        *val = (v == 0) ? 128 : v;
+    }
+
+    return true;
+}
+
+bool tlv320_set_aosr(tlv320aic3100_t *dev, uint16_t val) {
+    if (!set_page(dev, 0)) return false;
+
+    /* AOSR accepts only 32, 64, 128, or 256. Zero encodes 256. */
+    uint8_t enc;
+    if (val == 256) enc = 0x00;
+    else if (val == 32 || val == 64 || val == 128) enc = (uint8_t)val;
+    else return false;
+
+    return write_register(dev, TLV320AIC3100_REG_AOSR, enc);
+}
+
+bool tlv320_get_aosr(tlv320aic3100_t *dev, uint16_t *val) {
+    if (!set_page(dev, 0) || !val) return false;
+
+    uint8_t raw;
+    if (!read_register(dev, TLV320AIC3100_REG_AOSR, &raw)) return false;
+    *val = (raw == 0) ? 256 : raw;
+
     return true;
 }
 
@@ -1603,12 +1705,100 @@ bool tlv320_config_micbias(tlv320aic3100_t *dev, bool power_down, bool always_on
     return true;
 }
 
-bool tlv320_set_input_common_mode(tlv320aic3100_t *dev, bool ain1_cm, bool ain2_cm) {
+bool tlv320_set_input_common_mode(tlv320aic3100_t *dev, bool mic1lp_cm, bool mic1rp_cm, bool mic1lm_cm) {
     if (!set_page(dev, 1)) return false;
-    
-    if (!write_bits(dev, TLV320AIC3100_REG_INPUT_CM, 7, 1, ain1_cm ? 1 : 0)) return false;
-    if (!write_bits(dev, TLV320AIC3100_REG_INPUT_CM, 6, 1, ain2_cm ? 1 : 0)) return false;
-    
+
+    if (!write_bits(dev, TLV320AIC3100_REG_INPUT_CM, 7, 1, mic1lp_cm ? 1 : 0)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_INPUT_CM, 6, 1, mic1rp_cm ? 1 : 0)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_INPUT_CM, 5, 1, mic1lm_cm ? 1 : 0)) return false;
+
+    return true;
+}
+
+bool tlv320_set_mic_pga_p(tlv320aic3100_t *dev, tlv320_mic_input_t mic1lp,
+                          tlv320_mic_input_t mic1rp, tlv320_mic_input_t mic1lm) {
+    if (!set_page(dev, 1)) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA_P, 6, 2, mic1lp)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA_P, 4, 2, mic1rp)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA_P, 2, 2, mic1lm)) return false;
+
+    return true;
+}
+
+bool tlv320_set_mic_pga_m(tlv320aic3100_t *dev, tlv320_mic_input_t cm, tlv320_mic_input_t mic1lm) {
+    if (!set_page(dev, 1)) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA_M, 6, 2, cm)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA_M, 4, 2, mic1lm)) return false;
+
+    return true;
+}
+
+bool tlv320_configure_mic_pga(tlv320aic3100_t *dev, float gain_db, bool enabled) {
+    if (!set_page(dev, 1)) return false;
+    if (gain_db < 0.0f || gain_db > 59.5f) return false;
+
+    uint8_t steps = (uint8_t)(gain_db * 2.0f + 0.5f);
+    if (steps > 119) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA, 7, 1, enabled ? 0 : 1)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_MIC_PGA, 0, 7, steps)) return false;
+
+    return true;
+}
+
+bool tlv320_set_adc_fine_volume(tlv320aic3100_t *dev, bool mute, uint8_t fine_steps) {
+    if (!set_page(dev, 0)) return false;
+    if (fine_steps > 4) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_ADC_VOL_FINE, 7, 1, mute ? 1 : 0)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_ADC_VOL_FINE, 4, 3, fine_steps)) return false;
+
+    return true;
+}
+
+bool tlv320_set_adc_coarse_volume(tlv320aic3100_t *dev, float gain_db) {
+    if (!set_page(dev, 0)) return false;
+    if (gain_db < -12.0f || gain_db > 20.0f) return false;
+
+    int steps = (int)(gain_db * 2.0f + (gain_db >= 0.0f ? 0.5f : -0.5f));
+    uint8_t enc;
+    if (steps >= 0) enc = (uint8_t)steps;
+    else enc = (uint8_t)(0x80 + steps);
+
+    return write_bits(dev, TLV320AIC3100_REG_ADC_VOL_COARSE, 0, 7, enc);
+}
+
+bool tlv320_set_adc_agc(tlv320aic3100_t *dev, bool enable) {
+    if (!set_page(dev, 0)) return false;
+    return write_bits(dev, TLV320AIC3100_REG_AGC_CTRL1, 7, 1, enable ? 1 : 0);
+}
+
+bool tlv320_power_adc(tlv320aic3100_t *dev, bool on) {
+    if (!set_page(dev, 0)) return false;
+
+    if (!write_bits(dev, TLV320AIC3100_REG_ADC_DIG_MIC, 7, 1, on ? 1 : 0)) return false;
+    if (!write_bits(dev, TLV320AIC3100_REG_ADC_DIG_MIC, 3, 1, 0)) return false;
+
+    return true;
+}
+
+bool tlv320_adc_powered(tlv320aic3100_t *dev, bool *powered) {
+    if (!set_page(dev, 0) || !powered) return false;
+
+    uint8_t val;
+    if (!read_bits(dev, TLV320AIC3100_REG_ADC_FLAG, 6, 1, &val)) return false;
+    *powered = (val != 0);
+    return true;
+}
+
+bool tlv320_mic_pga_gain_applied(tlv320aic3100_t *dev, bool *applied) {
+    if (!set_page(dev, 0) || !applied) return false;
+
+    uint8_t val;
+    if (!read_bits(dev, TLV320AIC3100_REG_ADC_FLAG, 7, 1, &val)) return false;
+    *applied = (val != 0);
     return true;
 }
 

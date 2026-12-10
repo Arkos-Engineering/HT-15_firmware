@@ -767,6 +767,9 @@ void ht15_run_realtime_core(void){
     u64 current_time_us = time_us_64();
     u64 loop_target_end_us = current_time_us + loop_time_target_us;
     while(true){
+#if !defined(MOCK_RADIO)
+        audio_apply_mic_source();
+#endif
         //sample encoder and buttons every 1ms
         if((realtime_cycle_count%(realtime_loop_rate_hz/1000)) == 0){
             if(!rfmodule_state.is_keyed){
@@ -1041,10 +1044,12 @@ HT15_EXPORT bool8 ht15_run(void){
             if(last_headset_connected){
                 audio_set_route_headset_path(true);
                 audio_set_route_speaker_path(false);
+                audio_set_mic_source(true);
                 printf("Headset Connected\n");
             } else{
                 audio_set_route_headset_path(false);
                 audio_set_route_speaker_path(true);
+                audio_set_mic_source(false);
                 printf("Headset Disconnected\n");
             }
         }
