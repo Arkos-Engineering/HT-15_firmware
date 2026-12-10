@@ -44,11 +44,10 @@ static void audio_beep(u16 frequency_hz, u16 duration_ms, i8 volume_db);
  * @brief Read the microphone and return one processed PCM sample.
  *
  * Oversamples, highpasses, then runs gain, AGC, and the peak limiter.
- * When add_tone is set, mixes a sine at tone_hz using time_us as the phase clock.
  *
  * @return  Sample in the int32 full-scale range.
  */
-static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us);
+static i32 audio_get_sample(void);
 
 /**
  * @brief Filter one PCM sample and write it to both playback channels.
@@ -233,7 +232,7 @@ static void audio_set_route_speaker_path(bool8 enable){
     tlv320_enable_speaker(&audio_data.audioamp, false);
 }
 
-static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us){
+static i32 audio_get_sample(void){
     u32 input_rate = AUDIO_SAMPLE_RATE * AUDIO_MIC_OVERSAMPLING_RATIO;
     for(i8 i = 0; i < AUDIO_MIC_OVERSAMPLING_RATIO; i++){
         i32 mic_s = audio_read_mic();
@@ -262,9 +261,6 @@ static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us){
         0.050f, /* release */
         AUDIO_SAMPLE_RATE);
     sample = audio_toolkit_gain_i32(sample, 23.0f);
-    if(add_tone){
-        sample = audio_toolkit_add_i32(sample, audio_toolkit_generate_tone_i32(tone_hz, time_us));
-    }
     return sample;
 }
 
@@ -369,10 +365,7 @@ static void audio_init(u8 default_volume){
 
 #else
 
-static i32 audio_get_sample(bool8 add_tone, u16 tone_hz, u64 time_us){
-    (void)add_tone;
-    (void)tone_hz;
-    (void)time_us;
+static i32 audio_get_sample(void){
     return 0;
 }
 

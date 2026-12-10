@@ -643,6 +643,10 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 #endif
 #define HT15_AUDIO_IMPLEMENTATION
 #include "audio.h"
+#if !defined(HT15_AUDIO_TOOLKIT)
+#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
+#include "audio_toolkit.h"
+#endif
 
 HTUI_EXTERNAL_EXPORT bool8 htui_external_list_fonts(fat_str ** out_fonts, u32 * out_fonts_size, void * user_state){
     static fat_str internal_font = {
@@ -809,7 +813,10 @@ void ht15_run_realtime_core(void){
             }
         }
         if(rfmodule_state.is_keyed){
-            i32 tx_audio_sample = audio_get_sample(transmit_tone, tone_hz, loop_target_end_us);
+            i32 tx_audio_sample = audio_get_sample();
+            if(transmit_tone){
+                tx_audio_sample = audio_toolkit_add_i32(tx_audio_sample, audio_toolkit_generate_tone_i32(tone_hz, loop_target_end_us));
+            }
             if(mutex_try_enter(&rfmodule_mutex, 0)){
                 /*
                  * CFM: f_offset = f_dev * cfm / 64, cfm in [-64,+63].
