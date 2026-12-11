@@ -551,13 +551,13 @@ u8 rfmodule_2m70cm_read_register(rfmodule_2m70cm_state_t *dev, u16 addr){
 i8 rfmodule_2m70cm_set_power_mode(rfmodule_2m70cm_state_t *dev, rfmodule_power_mode_t mode){
     switch(mode){
         case RFMODULE_2M70CM_POWER_MODE_OFF:
-            gpio_put(pin_rf_gpio1, 1);
+            gpio_put(dev->config.pin_gpio1, 1);
             break;
         case RFMODULE_2M70CM_POWER_MODE_ON:
-            gpio_put(pin_rf_gpio1, 0);
+            gpio_put(dev->config.pin_gpio1, 0);
             break;
         case RFMODULE_2M70CM_POWER_MODE_RX_ONLY:
-            gpio_put(pin_rf_gpio1, 1);
+            gpio_put(dev->config.pin_gpio1, 1);
             break;
         default:
             return -1; /* invalid mode */
@@ -1244,7 +1244,7 @@ f32 rfmodule_2m70cm_set_output_dbm(rfmodule_2m70cm_state_t *dev, f32 dbm){
     } else if(corrected_dbm < 25){
         corrected_dbm = 25;
     }
-    return cc1200_set_output_level(dev, dbm-amp_gain_db);
+    return cc1200_set_output_level(dev, corrected_dbm - amp_gain_db);
 }
 
 
