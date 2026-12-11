@@ -32,47 +32,6 @@ void sleep_us(UNUSED uint64_t us){
 }
 
 #define MOCK_RADIO
-#include "pico_rfmodule_2M70CM.h"
-
-rfmodule_error_code_t rfmodule_2m70cm_set_tx_data_raw(UNUSED rfmodule_2m70cm_state_t *dev, UNUSED u8 data){
-    return RFMODULE_ERROR_SUCCESS;
-}
-
-u8 rfmodule_2m70cm_write_cmd(rfmodule_2m70cm_state_t *dev, rfmodule_2m70cm_cmd_strobe_t addr){return 0;}
-u8 rfmodule_2m70cm_write_register(rfmodule_2m70cm_state_t *dev, u16 addr, u8 value){return 0;}
-u8 rfmodule_2m70cm_read_register(rfmodule_2m70cm_state_t *dev, u16 addr){return 0;}
-i8 rfmodule_2m70cm_init(rfmodule_2m70cm_state_t *dev){return 0;}
-i8 rfmodule_2m70cm_hw_reset(rfmodule_2m70cm_state_t *dev){return 0;}
-i8 rfmodule_2m70cm_set_power_mode(rfmodule_2m70cm_state_t *dev, rfmodule_power_mode_t mode){return 0;}
-rfmodule_error_code_t rfmodule_2m70cm_set_modulation(rfmodule_2m70cm_state_t *dev, rfmodule_modulation_t modulation){return 0;}
-float rfmodule_2m70cm_set_symbol_rate_sps(rfmodule_2m70cm_state_t *dev, float rate_sps){return 0;}
-u8 rfmodule_2m70cm_set_upsampler(rfmodule_2m70cm_state_t *dev, u8 factor){return 0;}
-bool8 rfmodule_2m70cm_set_frequency(rfmodule_2m70cm_state_t *dev, u32 frequency_hz){return 0;}
-u32 rfmodule_2m70cm_set_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){return bandwidth_hz;}
-u32 rfmodule_2m70cm_set_rx_chan_bw(rfmodule_2m70cm_state_t *dev, u32 bandwidth_hz){
-    if(dev){ dev->current_rx_chan_bw_hz = bandwidth_hz; }
-    return bandwidth_hz;
-}
-void rfmodule_2m70cm_configure_rx_agc(UNUSED rfmodule_2m70cm_state_t *dev){}
-void rfmodule_2m70cm_set_rssi_offset(rfmodule_2m70cm_state_t *dev, i8 offset_db){
-    if(dev){ dev->rssi_offset_db = offset_db; }
-}
-i8 rfmodule_2m70cm_read_rssi_dbm(UNUSED rfmodule_2m70cm_state_t *dev, f32 *out_dbm){
-    if(out_dbm){ *out_dbm = -120.0f; }
-    return 0;
-}
-i8 rfmodule_2m70cm_read_rssi_dbm_averaged(UNUSED rfmodule_2m70cm_state_t *dev, UNUSED u8 n, f32 *out_dbm){
-    if(out_dbm){ *out_dbm = -120.0f; }
-    return 0;
-}
-i8 rfmodule_2m70cm_get_rx_data_raw(rfmodule_2m70cm_state_t *dev){return 0;}
-rfmodule_error_code_t rfmodule_2m70cm_set_tx(rfmodule_2m70cm_state_t *dev, bool8 state){return 0;}
-rfmodule_error_code_t rfmodule_2m70cm_set_rx(rfmodule_2m70cm_state_t *dev, bool8 state){return 0;}
-f32 cc1200_set_output_level(rfmodule_2m70cm_state_t *dev, f32 dbm){return 0;}
-f32 rfmodule_2m70cm_set_output_dbm(rfmodule_2m70cm_state_t *dev, f32 dbm){return 0;}
-
-static rfmodule_2m70cm_state_t rfmodule_state = {0};
-mutex_t rfmodule_mutex;
 
 bool mutex_try_enter(UNUSED mutex_t *mtx, UNUSED u32 *owner_out){
 
