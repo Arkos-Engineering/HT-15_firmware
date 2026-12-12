@@ -138,20 +138,10 @@ u8 current_volume = 0;
 
 u32 selected_channel_khz = 439000;
 
-<<<<<<< HEAD
 #include "audio.h"
-=======
 #define HTUI_EXTERNAL_EXPORT static
 #define HTUI_IMPLEMENTATION
 #include "ui_bitmaps.h"
-
-tlv320dac3100_t audioamp;
-static f32 calculate_volume(u8 volume);
-static void audio_amp_set_volume(u8 volume);
-static void audio_stop_system_clock();
-static void audio_start_system_clock();
-static void audio_amp_reset_hard();
->>>>>>> 15c310c (work on ui for configuring applications)
 
 static void i2c1_scan_bus(){
     printf("Scanning I2C1 bus...\n");
@@ -618,15 +608,6 @@ static inline void _ht_poll_input(ht_state * ht){
     }
 }
 
-<<<<<<< HEAD
-#define HTUI_EXTERNAL_EXPORT static
-
-#define HTUI_IMPLEMENTATION
-
-#include "ui_bitmaps.h"
-
-=======
->>>>>>> 15c310c (work on ui for configuring applications)
 HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * command, void * p_user_state){
     /*TODO: make this clean just the area not the whole screen.*/
     if(command->mode == htui_draw_command_mode_deep_clean){
@@ -655,7 +636,6 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 
 #endif /*!defined(MOCK_RADIO)*/
 
-<<<<<<< HEAD
 #if !defined(MOCK_RADIO)
 #define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
 #endif
@@ -665,7 +645,7 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 #define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
 #include "audio_toolkit.h"
 #endif
-=======
+
 typedef struct {
     void * state;
     PFN_display_channel display;
@@ -697,8 +677,6 @@ typedef struct ht_state{
     ht_channel * channels;
     htui_state * ui;
 } ht_state;
-
->>>>>>> 15c310c (work on ui for configuring applications)
 
 HTUI_EXTERNAL_EXPORT bool8 htui_external_list_fonts(fat_str ** out_fonts, u32 * out_fonts_size, void * user_state){
     static fat_str internal_font = {
@@ -1003,11 +981,9 @@ static void _ht_initalize_home(ht_state * ht, htui_state * ui, void ** p_out_hom
     if(!p_out_home_state) return;
     *p_out_home_state = &public_home_state;
 }
-<<<<<<< HEAD
+
 /*TODO: make sure this can be a callback on the pico like this*/
 /* PFN_display_screen is (ht_state*, void*) — no ui arg. Width matches htui_initalize(200,200). */
-=======
->>>>>>> 15c310c (work on ui for configuring applications)
 
 static void _ht_render_home(ht_state * ht, void * p_home_state){
     /* TODO: display 2 channels here, have the channels render themselves and pass forth and back state like key pressed or enter or whatever so that we can push a screen if needed
@@ -1015,13 +991,6 @@ static void _ht_render_home(ht_state * ht, void * p_home_state){
      * Channels is just a working name until I can figure out what this thing actually is.
      * This could display anythiing from a FM, AM, DMR, M17 channel, to groups, to a DOG COLLOR module with the ability to change levels through the input, or some other programmed application that you want to activate by pressing tx or other keys on the home screen.
      */
-<<<<<<< HEAD
-    if(!p_home_state) return;
-    home_state * state = (home_state *)p_home_state;
-    const u16 home_width = 200;
-    /*channel 0*/ {
-        rect display = (rect){
-=======
 
     if(!ht->ui) return;
     htui_state * ui = ht->ui;
@@ -1031,56 +1000,15 @@ static void _ht_render_home(ht_state * ht, void * p_home_state){
 
     rect channel_extents[] = {
         {
->>>>>>> 15c310c (work on ui for configuring applications)
             .x = 0,
             .x2 = home_width,
             .y = 50,
             .y2 = 100,
-<<<<<<< HEAD
-        };
-        bool8 is_selected = state->selected_channel == 0;
-        if(state->channel_indices[0] == UINT8_MAX){
-            /*TODO: display emtpy channel*/
-        } else if(ht->channels != NULL && state->channel_indices[0] < ht->channels_size){
-            ht_channel channel = ht->channels[state->channel_indices[0]];
-            if(is_selected){
-                if(ht->key_states[key_enter] == key_state_pressed){
-                    if(!ht_push_screen(ht, channel.configuration, channel.state)){
-                        printf("unable to open configuration for channel %d", state->channel_indices[0]);
-                    }
-                    return;
-                }
-                /*TODO:rotary encoder for switching through the configured channels list. */
-                /*TODO: ability to goto a screen that lists out channels. */
-            }
-            if(channel.display){
-                channel.display(ht, is_selected, display, channel.state);
-            }
-        }
-    }
-    /*channel 1*/ {
-        rect display = (rect){
-=======
         }, {
->>>>>>> 15c310c (work on ui for configuring applications)
             .x = 0,
             .x2 = home_width,
             .y = 100,
             .y2 = 150,
-<<<<<<< HEAD
-        };
-        bool8 is_selected = state->selected_channel == 1;
-        if(state->channel_indices[1] == UINT8_MAX){
-            /*TODO: display emtpy channel*/
-        } else if(ht->channels != NULL && state->channel_indices[1] < ht->channels_size){
-            ht_channel channel = ht->channels[state->channel_indices[1]];
-            if(channel.display){
-                channel.display(ht, is_selected, display, channel.state);
-            }
-        }
-    }
-}
-=======
         }
     };
     /*TODO: display volume and charge here*/
@@ -1196,9 +1124,7 @@ static void _ht_channel_application_selection_screen(ht_state * ht, void * p_sta
 
 }
 
->>>>>>> 15c310c (work on ui for configuring applications)
 /* checks for a key state and returns true if it hans't already been handled and sets handled to true.*/
-
 HT15_EXPORT bool8 ht15_handle_key(ht_state * ht, key_tag key, key_state state){
     if(ht->key_states_handled[key]) return false;
     else if(ht->key_states[key] == state) return true;
@@ -1213,32 +1139,25 @@ HT15_EXPORT bool8 ht15_run(void){
     _ht_poll_input(&ht); // make sure curent_volume is set before launching the realtime core
     mutex_init(&rfmodule_mutex);
     multicore_launch_core1(ht15_run_realtime_core);
-<<<<<<< HEAD
-    htui_state ui_state;
-=======
-
     u64 loop_time_target_us = 10000; //target loop time of 10ms
     u16 slowest_loop_time_us = 0;
     float rolling_average_loop_time_us = 0.0f;
     u64 loop_start_us = time_us_64();
 
     htui_state ui;
->>>>>>> 15c310c (work on ui for configuring applications)
     u32 settings_button_id = 0;
     bool8 last_headset_connected = false; // the audio_init() expects the headset to be disconnected at first
     u32 info_id = 0;
     u32 info_id2 = 0;
     bool8 in_settings = false;
     printf("Initalize\n");
-<<<<<<< HEAD
-    htui_initalize(200, 200, &ui_state, NULL);
     /* In the future the homescreen can be set through the config.*/
     ht_push_screen(&ht, &_ht_render_home, &public_home_state);
     u64 loop_time_target_us = 10000; //target loop time of 10ms
     u16 slowest_loop_time_us = 0;
     float rolling_average_loop_time_us = 0.0f;
     u64 loop_start_us = time_us_64();
-=======
+
     if(!htui_initalize(200, 200, &ui, NULL)){
         return false;
     }
@@ -1253,7 +1172,6 @@ HT15_EXPORT bool8 ht15_run(void){
     /* In the future the homescreen can be set through the config.*/
     ht_push_screen(&ht, _ht_render_home, &home);
 
->>>>>>> 15c310c (work on ui for configuring applications)
     while(1){
         if(last_headset_connected != audio_get_headset_attached()){
             last_headset_connected = !last_headset_connected;
@@ -1285,65 +1203,8 @@ HT15_EXPORT bool8 ht15_run(void){
             led_status_value = 0;
             audio_beep(4000, 50, calculate_volume(current_volume/2));
         } else if((cycle & 0b111111) == 0b111111) led_status_value = !led_status_value;
+        
         if(!(cycle & 0b111111)){
-            /* DefCon-style exclusive UI: debug framebuffer path OR htui — never both.
-             * Drawing both was corrupting the e-ink (garbled TX/vol + black bar). */
-            if(USE_DEBUG_UI){
-                char voltage_string[8];
-                snprintf(voltage_string, sizeof(voltage_string), "%.2fV", get_battery_voltage());
-                char channel_string[16];
-                snprintf(channel_string, sizeof(channel_string), "%.3f", (float)selected_channel_khz / 1000.0f);
-                char volume_string[8];
-                snprintf(volume_string, sizeof(volume_string), "%02u", (unsigned)current_volume);
-                char rssi_string[6];
-                float rssi_dbm_f = 0.0f;
-                rfmodule_2m70cm_read_rssi_dbm(&rfmodule_state, &rssi_dbm_f);
-                snprintf(rssi_string, sizeof(rssi_string), "%04d", (int)rssi_dbm_f);
-                const char *tx_string = rfmodule_state.is_keyed ? "TX  " : "  RX";
-                const char *ht15_string = "HT-15";
-                const char *proto_string = "Prototype Hardware";
-                const char *arkos_string = "ArkosEngineering.com";
-
-#if !defined(MOCK_RADIO)
-                /* clear gram each full refresh so partial ghosts/black bars do not stick */
-                if(should_clean_display){
-                    ssd1681_clear(SSD1681_COLOR_BLACK); /* white paper / clear black plane */
-                }
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 10, 10, voltage_string, (uint16_t)strlen(voltage_string), 1, SSD1681_FONT_8);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 84, 10, tx_string, 4, 1, SSD1681_FONT_8);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 176, 10, volume_string, (uint16_t)strlen(volume_string), 1, SSD1681_FONT_8);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 128, 10, rssi_string, (uint16_t)strlen(rssi_string), 1, SSD1681_FONT_8);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 24, 48, ht15_string, 5, 1, SSD1681_FONT_32);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 28, 80, proto_string, 18, 1, SSD1681_FONT_8);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 44, 130, channel_string, (uint16_t)strlen(channel_string), 1, SSD1681_FONT_16);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 20, 190, arkos_string, 20, 1, SSD1681_FONT_8);
-                if(should_clean_display){
-                    should_clean_display = ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_FULL)? 0 : 1;
-                } else {
-                    ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_PARTIAL);
-                }
-#else
-                /* mock_radio path: same layout via mock_debug_ui_draw() */
-                mock_debug_ui_draw(voltage_string, tx_string, volume_string, ht15_string, proto_string, channel_string, arkos_string, should_clean_display);
-                should_clean_display = 0;
-
-#endif
-            } else {
-
-#if !defined(MOCK_RADIO)
-                if(should_clean_display){
-                    ssd1681_wait_busy();
-                    should_clean_display = ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_FULL)? 0 : 1;
-                }
-                char voltage_string[8];
-                snprintf(voltage_string, sizeof(voltage_string), "%.2fV", get_battery_voltage());
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 130, 10, voltage_string, (uint16_t)strlen(voltage_string), 1, SSD1681_FONT_8);
-                char volume_string[10];
-                u16 written = (u16)snprintf(volume_string, sizeof(volume_string), "%-u", (unsigned)current_volume);
-                ssd1681_draw_string(SSD1681_COLOR_BLACK, 180, 10, volume_string, written, 1, SSD1681_FONT_8);
-
-<<<<<<< HEAD
-#endif
                 htui_area_info main_area_info = { .type = htui_area_type_vertical, };
                 htui_begin_area(&ui_state, &main_area_info);
                     if(htui_button(&ui_state, &settings_button_id, "settings") == htui_component_state_pressed){
@@ -1359,8 +1220,8 @@ HT15_EXPORT bool8 ht15_run(void){
                 }
             }
         }
+
         rf_transmit(selected_channel_khz*KHZ, true, 25, (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt());
-=======
             /* Information Bar Area */ htui_begin_area(&ui, &main_area_info);
                 htui_text(&ui, &info_id, 140, 10, htui_size_small, "%.2fV", get_battery_voltage());
                 htui_text(&ui, &info_id, 100, 10, htui_size_small, "%02i", current_volume);
@@ -1380,7 +1241,6 @@ HT15_EXPORT bool8 ht15_run(void){
         }
 
         rf_transmit(selected_channel_khz*KHZ, true, 25, key_states[key_ptt] == key_state_pressed);
->>>>>>> 15c310c (work on ui for configuring applications)
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
         //control loop timing, track slowest loop time and rolling average for performance monitoring
