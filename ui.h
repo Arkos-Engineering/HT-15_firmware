@@ -61,11 +61,11 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_list_code_points(fat_str const font, u8
 HTUI_EXTERNAL_EXPORT bool8 htui_external_get_glyph(fat_str const font, u32 code_point_index, htui_glyph const ** out_glyph, void * user_state);
 
 typedef enum{
-        htui_component_state_error,
-        htui_component_state_hovered = 1,
-        htui_component_state_pressed,
-        htui_component_state_success
-} htui_component_state;
+        htui_return_error = 0,
+        htui_return_success,
+        htui_return_outside_of_screen,
+        htui_return_outside_of_bounding_box,
+} htui_return;
 
 typedef enum{
         htui_text_display_fade = 1 << 0,
@@ -116,10 +116,6 @@ HTUI_AREA_TYPE
 #undef X
 } htui_area_type;
 
-typedef struct{
-        htui_area_type type;
-} htui_area_info;
-
 typedef enum PACKED{
         htui_command_type_button,
         htui_command_type_text,
@@ -131,6 +127,7 @@ typedef enum PACKED{
 } htui_command_type;
 
 typedef struct { u8 x, y; } vec2u8;
+typedef struct { u8 x, y, z, w; } vec4u8;
 
 /*TODO: this can become a generic that we figure out the structure based on the first enum bytes. */
 typedef struct {
@@ -200,22 +197,30 @@ typedef struct{
 
 } htui_state;
 
-_HTUI_EXPORT void htui_initalize(u8 width, u8 height, htui_state * state, void * user_state);
+_HTUI_EXPORT bool8 htui_initalize(u8 width, u8 height, htui_state * state, void * user_state);
 
 /*TODO as of March 11 2025: figure out how to only tell the paper display controller what parts of the buffer to re_render. @Zea Lynn*/
 _HTUI_EXPORT bool8 htui_end_and_render(htui_state * state);
 
-/* renderes with a border and changes when selected, cannot have other pressables inside it*/
-_HTUI_EXPORT bool8 htui_add_component(htui_state * state, u32 * component_id, htui_component_info * info);
 
-/* returns true if pressed */
-_HTUI_EXPORT htui_component_state htui_button(htui_state * state, u32 * component_id, c_str title);
+_HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * id, vec2u8 start, u8 size, c_str format, ...);
+_HTUI_EXPORT htui_return htui_bit_image(htui_state * state, u32 * id, vec2u8 start, vec2u8 size, u8 * bits);
 
-_HTUI_EXPORT htui_component_state htui_text(htui_state * state, u32 * component_id, u8 x, u8 y, u8 size, c_str format, ...);
+_HTUI_EXPORT htui_return htui_add_margin(htui_state * state, u32 id, vec4u8 margin);
+_HTUI_EXPORT htui_return htui_add_border(htui_state * state, u32 id, vec4u8 border);
+_HTUI_EXPORT htui_return htui_add_padding(htui_state * state, u32 id, vec4u8 padding);
+_HTUI_EXPORT htui_return htui_is_selectable(htui_state * state, u32 id);
+/* returns what the current size and position of the element would be on the ui. 
+ * this should be supper fast to grab as the ui should be keeping track of this to know if it has to send pixels or clean the screen*/
+_HTUI_EXPORT htui_return htui_get_extent(htui_state * state, u32 component_id, rect * out_extent);
 
-_HTUI_EXPORT bool8 htui_begin_area(htui_state * state, htui_area_info * info);
+_HTUI_EXPORT htui_return htui_begin_area(htui_state * state, u32 * id);
+/*Wraps a border arround the element including its margin, is used it insert borders*/
+_HTUI_EXPORT htui_return htui_area_element_border(htui_state * state, u32 id);
+_HTUI_EXPORT htui_return htui_limit_extent(htui_state * state, u32 id, rect extent);
+
 /** ends operation for component or area*/
-_HTUI_EXPORT bool8 htui_end(htui_state * state);
+_HTUI_EXPORT htui_return htui_end(htui_state * state, u32 id);
 
 #define HTUI_IMPLEMENTATION
 #if defined(HTUI_IMPLEMENTATION)
@@ -233,11 +238,12 @@ _HTUI_EXPORT bool8 htui_end(htui_state * state);
 u8 buffer[(200*200)/8] = {0};
 u32 const buffer_size = sizeof(buffer);
 
-_HTUI_EXPORT void htui_initalize(u8 width, u8 height, htui_state * state, void * user_state){
+_HTUI_EXPORT bool8 htui_initalize(u8 width, u8 height, htui_state * state, void * user_state){
         memset(state, 0, sizeof(htui_state));
         state->width = width;
         state->height = height;
         state->user_state = user_state;
+        return true;
 }
 
 _HTUI_EXPORT bool8 htui_begin(htui_state * state){
@@ -406,7 +412,7 @@ static bool8 _htui_try_get_next_component_id(htui_state * state, u32 * component
         return true;
 }
 
-_HTUI_EXPORT bool8 htui_begin_area(htui_state * state, htui_area_info * info){
+_HTUI_EXPORT htui_return htui_begin_area(htui_state * state, u32 * componet_id){
         htui_command command = {
                 .type = htui_command_type_begin_area_vertical,
         };
@@ -415,7 +421,7 @@ _HTUI_EXPORT bool8 htui_begin_area(htui_state * state, htui_area_info * info){
         return true;
 }
 
-_HTUI_EXPORT htui_component_state htui_text(htui_state * state, u32 * component_id, u8 x, u8 y, u8 size, c_str format, ...){
+_HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * component_id, u8 x, u8 y, u8 size, c_str format, ...){
         if(!_htui_try_get_next_component_id(state, component_id)) return htui_component_state_error;
         va_list args;
         va_start(args, format);
@@ -441,7 +447,7 @@ _HTUI_EXPORT htui_component_state htui_text(htui_state * state, u32 * component_
 }
 
 /* TODO: check that we are in an area here.*/
-_HTUI_EXPORT bool8 htui_end(htui_state * state){
+_HTUI_EXPORT htui_return htui_end(htui_state * state, u32 component_id){
         htui_command command = {
                 .type = htui_command_type_end_area,
         };

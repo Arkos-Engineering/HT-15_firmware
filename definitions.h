@@ -195,37 +195,45 @@ typedef enum {
     spi1_device_sd,
     spi1_device_flash,
 } spi1_device;
+/* Internal Struct Types so we can have a nice api that allows you to check what void * you were just handed when dynamically linking in scripts or code, this style is taken from Vulkan.
+ *  This also allows runtime checks to make sure we don't get some weird bugs, that should be able to be disabled for speed.*/
+/* TODO: add a way for forign code to register its own tags*/
+#define S_Type\
+    X(_ht_fm_state_type)\
+    X(_ht_applicaions_state_type)\
 
+typedef enum s_type{
+    #define X(name) name,
+    S_Type
+    #undef X
+} s_type;
 
+/*struct for information of the installed hardware module on the radio */
+typedef struct ht_module{
+    u32 version;
+    c_str name;
+    c_str module_id;
+    c_str module_hardware[32];
+} ht_module;
+
+/* implemented in ht15.h*/
 typedef struct ht_state ht_state;
-typedef void (*PFN_display_screen)(ht_state * state, void * user_state);
+typedef void (*PFN_display_screen)(
+    ht_state * ht, 
+    void * state
+);
+typedef void (*PFN_display_channel /* called by the home screen */)(
+    ht_state * ht, 
+    bool8 is_selected, 
+    rect extent /*the area the channel can display to*/, 
+    void * state /*interanl state for the cannel*/
+);
 
-typedef void (*PFN_display_channel)(ht_state * ht_state, bool8 is_selected, rect display_channel, void * state);
-typedef void (*PFN_display_channel_configuration)(ht_state * ht_state, bool8 is_selected, rect display_channel, void * state);
-typedef struct {
-    void * state;
-    PFN_display_channel display;
-    PFN_display_screen configuration;
-} ht_channel;
-
-/* TODO: all of our ui and other state needs to go here so we can pass it to code that is loaded on startup and runtime. */
-typedef struct ht_state{
-    u8 version;
-
-    /*screen state*/
-    u8 current_screen;
-    u8 screen_depth;
-    void * screen_states[UINT8_MAX];
-    PFN_display_screen screens[UINT8_MAX];
-    key_state key_states[key_max_enum]; 
-    /*represents if a key_press has already been handled by something, this only updates after a key is released. */
-    /*TODO: finish implementing this.*/
-    bool8 key_states_handled[key_max_enum];
-
-    /*channels*/
-    u8 channels_size;
-    ht_channel * channels;
-
-} ht_state;
+typedef struct ht_application{
+    c_str name;
+    c_str module_names;/* What modules are required to run this applicationt*/
+    PFN_display_screen channel_configuration;
+    PFN_display_channel channel_display;
+} ht_application;
 
 #endif /*HT15_DEFINITIONS*/

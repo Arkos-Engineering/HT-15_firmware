@@ -27,6 +27,7 @@ HT15_EXPORT bool8 ht15_run(void);
 #if defined(HT15_IMPLEMENTATION) | defined(MOCK_RADIO)
 
 #if !defined(MOCK_RADIO)
+
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -137,7 +138,20 @@ u8 current_volume = 0;
 
 u32 selected_channel_khz = 439000;
 
+<<<<<<< HEAD
 #include "audio.h"
+=======
+#define HTUI_EXTERNAL_EXPORT static
+#define HTUI_IMPLEMENTATION
+#include "ui_bitmaps.h"
+
+tlv320dac3100_t audioamp;
+static f32 calculate_volume(u8 volume);
+static void audio_amp_set_volume(u8 volume);
+static void audio_stop_system_clock();
+static void audio_start_system_clock();
+static void audio_amp_reset_hard();
+>>>>>>> 15c310c (work on ui for configuring applications)
 
 static void i2c1_scan_bus(){
     printf("Scanning I2C1 bus...\n");
@@ -604,12 +618,15 @@ static inline void _ht_poll_input(ht_state * ht){
     }
 }
 
+<<<<<<< HEAD
 #define HTUI_EXTERNAL_EXPORT static
 
 #define HTUI_IMPLEMENTATION
 
 #include "ui_bitmaps.h"
 
+=======
+>>>>>>> 15c310c (work on ui for configuring applications)
 HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * command, void * p_user_state){
     /*TODO: make this clean just the area not the whole screen.*/
     if(command->mode == htui_draw_command_mode_deep_clean){
@@ -638,6 +655,7 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 
 #endif /*!defined(MOCK_RADIO)*/
 
+<<<<<<< HEAD
 #if !defined(MOCK_RADIO)
 #define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
 #endif
@@ -647,6 +665,40 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 #define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
 #include "audio_toolkit.h"
 #endif
+=======
+typedef struct {
+    void * state;
+    PFN_display_channel display;
+    PFN_display_screen configuration;
+} ht_channel;
+
+/* TODO: all of our ui and other state needs to go here so we can pass it to code that is loaded on startup and runtime. */
+typedef struct ht_state{
+    u8 version;
+
+    /*screen state*/
+    u8 current_screen;
+    u8 screen_depth;
+    void * screen_states[UINT8_MAX];
+    PFN_display_screen screens[UINT8_MAX];
+    key_state key_states[key_max_enum]; 
+    /*represents if a key_press has already been handled by something, this only updates after a key is released. */
+    /*TODO: finish implementing this.*/
+    bool8 key_states_handled[key_max_enum];
+
+    /* Probably only have one module, maybe two*/
+    ht_module module;
+
+    u8 applications_size;
+    ht_application applications[8];
+
+    /*channels*/
+    u8 channels_size;
+    ht_channel * channels;
+    htui_state * ui;
+} ht_state;
+
+>>>>>>> 15c310c (work on ui for configuring applications)
 
 HTUI_EXTERNAL_EXPORT bool8 htui_external_list_fonts(fat_str ** out_fonts, u32 * out_fonts_size, void * user_state){
     static fat_str internal_font = {
@@ -951,8 +1003,11 @@ static void _ht_initalize_home(ht_state * ht, htui_state * ui, void ** p_out_hom
     if(!p_out_home_state) return;
     *p_out_home_state = &public_home_state;
 }
+<<<<<<< HEAD
 /*TODO: make sure this can be a callback on the pico like this*/
 /* PFN_display_screen is (ht_state*, void*) — no ui arg. Width matches htui_initalize(200,200). */
+=======
+>>>>>>> 15c310c (work on ui for configuring applications)
 
 static void _ht_render_home(ht_state * ht, void * p_home_state){
     /* TODO: display 2 channels here, have the channels render themselves and pass forth and back state like key pressed or enter or whatever so that we can push a screen if needed
@@ -960,15 +1015,28 @@ static void _ht_render_home(ht_state * ht, void * p_home_state){
      * Channels is just a working name until I can figure out what this thing actually is.
      * This could display anythiing from a FM, AM, DMR, M17 channel, to groups, to a DOG COLLOR module with the ability to change levels through the input, or some other programmed application that you want to activate by pressing tx or other keys on the home screen.
      */
+<<<<<<< HEAD
     if(!p_home_state) return;
     home_state * state = (home_state *)p_home_state;
     const u16 home_width = 200;
     /*channel 0*/ {
         rect display = (rect){
+=======
+
+    if(!ht->ui) return;
+    htui_state * ui = ht->ui;
+
+    if(!p_home_state) return;
+    home_state * home = (home_state *)p_home_state;
+
+    rect channel_extents[] = {
+        {
+>>>>>>> 15c310c (work on ui for configuring applications)
             .x = 0,
             .x2 = home_width,
             .y = 50,
             .y2 = 100,
+<<<<<<< HEAD
         };
         bool8 is_selected = state->selected_channel == 0;
         if(state->channel_indices[0] == UINT8_MAX){
@@ -992,10 +1060,14 @@ static void _ht_render_home(ht_state * ht, void * p_home_state){
     }
     /*channel 1*/ {
         rect display = (rect){
+=======
+        }, {
+>>>>>>> 15c310c (work on ui for configuring applications)
             .x = 0,
             .x2 = home_width,
             .y = 100,
             .y2 = 150,
+<<<<<<< HEAD
         };
         bool8 is_selected = state->selected_channel == 1;
         if(state->channel_indices[1] == UINT8_MAX){
@@ -1008,6 +1080,123 @@ static void _ht_render_home(ht_state * ht, void * p_home_state){
         }
     }
 }
+=======
+        }
+    };
+    /*TODO: display volume and charge here*/
+
+    i32 error_ids[2] = {0};
+    
+    ifor(i, 2){
+        if(home->channel_indices[i] == UINT8_MAX){
+            htui_text(ui, &error_ids[i], channel_extents[i].x, channel_extents[i].y, htui_size_normal, "No Channel");
+            printf("No Channel for %d", i);
+            continue;
+        }
+
+        ht_channel channel = ht->channels[home->channel_indices[0]];
+
+        bool8 is_selected = home->selected_channel == i;
+
+        if(is_selected){
+            if(ht->key_states[key_enter] == key_state_pressed){
+                if(!ht_push_screen(ht, channel.configuration, channel.state)){
+                    printf("unable to open configuration for channel %d", home->channel_indices[i]);
+                }
+                return;
+            }
+        }
+
+        /*TODO:rotary encoder for switching through the configured channels list. */
+
+        /*TODO: ability to goto a screen that lists out channels. */
+        
+        channel.display(ht, is_selected, channel_extents[i], channel.state);
+    }
+}
+
+typedef struct _ht_fm_state{
+    u8 s_type;
+    u32 freq;
+
+    u32 freq_ui_id;
+} _ht_fm_state;
+
+static void _ht_channel_display_fm_radio(ht_state * ht, bool8 is_selected, rect extent, void * p_state){
+    if(!ht){
+        return;
+    }
+
+    if(!ht->ui){
+        return;
+    }
+    htui_state * ui = ht->ui;
+
+    if(!state){
+        return;
+    }
+
+    /*TODO: we should probably have some sort of type tag on every struct for correctness accross API boundries.*/
+    _ht_fm_state * state = (_ht_fm_state *)p_state;
+
+    if(is_selected){
+        htui_text(ui, &state->freq_ui_id, extent.x, extent.y, htui_size_normal, "%d", state.freq);
+    }else{
+        htui_text(ui, &state->freq_ui_id, extent.x, extent.y, htui_size_normal, "%d", state.freq);
+    }
+}
+
+static void _ht_channel_fm_radio_application_configuration_screen(ht_state * ht, void * p_state){
+
+}
+
+static void _ht_applications_list_screen(ht_state * ht, void * p_state){
+    if(!ht){
+        return; /*TODO: error*/
+    }
+
+    if(!ht->ui){
+        return;
+    }
+    htui_state * ui = ht->ui;
+
+    u32 start_y = 0;
+
+    /*TODO: put in state, otherwise we get new Ids ever time this is called.*/
+    u32 ids_size = ht->applications_size;
+    u32 * ids = (u32 *)malloc(sizeof(u32) * ht->applications_size);
+
+    u32 list_area_id = 0;
+    htui_begin_area(ui, &list_area_id);
+    ifor(i, ht->applications_size){
+        u32 * id = ids+i;
+        htui_return ret = htui_text(ui, id, 0, start_y, htui_size_normal, "%s", ht->applications[i].name);
+        if(!ret) continue;
+        else if(ret == htui_return_outside_of_screen || ret == htui_return_outside_of_bounding_box) continue;
+        if(!htui_add_border(ui, id, (vec4u8){0, 2, 2, 2})) continue;
+        if(!htui_add_padding(ui, id, (vec4u8){2, 2, 2, 2})) continue;
+        if(!htui_is_selectable(ui, id)) continue;
+        rect extent = {0};
+        if(!htui_get_extent(ui, id, &extent));
+        start_y = extent.y2;
+    }
+    htui_end(ui, list_area_id);
+}
+
+static void _ht_channels_list_screen(ht_state * ht, void *p_state){
+
+}
+
+/*for showing different programs for the given modules/ configurations of the ht radio */
+typedef struct _ht_applications_ui_state{
+    u8 s_type;
+} _ht_applications_ui_state;
+
+static void _ht_channel_application_selection_screen(ht_state * ht, void * p_state){
+
+}
+
+>>>>>>> 15c310c (work on ui for configuring applications)
 /* checks for a key state and returns true if it hans't already been handled and sets handled to true.*/
 
 HT15_EXPORT bool8 ht15_handle_key(ht_state * ht, key_tag key, key_state state){
@@ -1024,13 +1213,24 @@ HT15_EXPORT bool8 ht15_run(void){
     _ht_poll_input(&ht); // make sure curent_volume is set before launching the realtime core
     mutex_init(&rfmodule_mutex);
     multicore_launch_core1(ht15_run_realtime_core);
+<<<<<<< HEAD
     htui_state ui_state;
+=======
+
+    u64 loop_time_target_us = 10000; //target loop time of 10ms
+    u16 slowest_loop_time_us = 0;
+    float rolling_average_loop_time_us = 0.0f;
+    u64 loop_start_us = time_us_64();
+
+    htui_state ui;
+>>>>>>> 15c310c (work on ui for configuring applications)
     u32 settings_button_id = 0;
     bool8 last_headset_connected = false; // the audio_init() expects the headset to be disconnected at first
     u32 info_id = 0;
     u32 info_id2 = 0;
     bool8 in_settings = false;
     printf("Initalize\n");
+<<<<<<< HEAD
     htui_initalize(200, 200, &ui_state, NULL);
     /* In the future the homescreen can be set through the config.*/
     ht_push_screen(&ht, &_ht_render_home, &public_home_state);
@@ -1038,6 +1238,22 @@ HT15_EXPORT bool8 ht15_run(void){
     u16 slowest_loop_time_us = 0;
     float rolling_average_loop_time_us = 0.0f;
     u64 loop_start_us = time_us_64();
+=======
+    if(!htui_initalize(200, 200, &ui, NULL)){
+        return false;
+    }
+
+    ht.ui = &ui;
+
+    home_state home = {
+        .selected_channel = 0,
+        .channel_indices = {UINT8_MAX, UINT8_MAX},
+    };
+
+    /* In the future the homescreen can be set through the config.*/
+    ht_push_screen(&ht, _ht_render_home, &home);
+
+>>>>>>> 15c310c (work on ui for configuring applications)
     while(1){
         if(last_headset_connected != audio_get_headset_attached()){
             last_headset_connected = !last_headset_connected;
@@ -1126,6 +1342,7 @@ HT15_EXPORT bool8 ht15_run(void){
                 u16 written = (u16)snprintf(volume_string, sizeof(volume_string), "%-u", (unsigned)current_volume);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 180, 10, volume_string, written, 1, SSD1681_FONT_8);
 
+<<<<<<< HEAD
 #endif
                 htui_area_info main_area_info = { .type = htui_area_type_vertical, };
                 htui_begin_area(&ui_state, &main_area_info);
@@ -1143,6 +1360,27 @@ HT15_EXPORT bool8 ht15_run(void){
             }
         }
         rf_transmit(selected_channel_khz*KHZ, true, 25, (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt());
+=======
+            /* Information Bar Area */ htui_begin_area(&ui, &main_area_info);
+                htui_text(&ui, &info_id, 140, 10, htui_size_small, "%.2fV", get_battery_voltage());
+                htui_text(&ui, &info_id, 100, 10, htui_size_small, "%02i", current_volume);
+                htui_text(&ui, &info_id, 70, 10, htui_size_small, rfmodule_state.is_keyed ? "RX" : "TX");
+            htui_end(&ui);
+
+            htui_area_info screen_area_info = { .type = htui_area_type_horizontal, };
+
+            _ht_call_current_screen(&ht);
+
+            if(!htui_end_and_render(&ui)){
+                printf("end and render failed.\n");
+            }
+            if(ht15_handle_key(&ht, key_back, key_state_pressed)){
+                ht_go_backwards_a_screen(&ht);
+            }
+        }
+
+        rf_transmit(selected_channel_khz*KHZ, true, 25, key_states[key_ptt] == key_state_pressed);
+>>>>>>> 15c310c (work on ui for configuring applications)
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
         //control loop timing, track slowest loop time and rolling average for performance monitoring

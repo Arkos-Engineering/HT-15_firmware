@@ -306,6 +306,7 @@ void mutex_enter_blocking(mutex_t *mtx){}
 //    return true;
 //}
 
+
 static void _ht_poll_input(ht_state * ht){
     SDL_PollEvent(&mock_display_state.event);
     if(mock_display_state.event.type == SDL_EVENT_QUIT){
