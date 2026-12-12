@@ -1,3 +1,4 @@
+/* simple self contained app that takes an image and arguments saying how big a cell is and produces c defintions. */
 #include "definitions.h"
 #define HT15_UTIL_IMPLEMENTATION
 #include "util.h"
