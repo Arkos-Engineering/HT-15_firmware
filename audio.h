@@ -59,7 +59,6 @@ static i32 audio_get_sample(void);
  */
 static void audio_play_sample(i32 sample);
 
-#if !defined(MOCK_RADIO)
 
 /**
  * @brief Set left and right TLV320 channel volumes from a UI 0-99 value.
@@ -170,13 +169,9 @@ static void audio_set_mic_source(bool8 external);
  */
 static void audio_apply_mic_source(void);
 
-#endif /* !defined(MOCK_RADIO) */
-
 #endif /* HT15_AUDIO */
 
 #if defined(HT15_AUDIO_IMPLEMENTATION)
-#if !defined(HT15_AUDIO_IMPLEMENTATION_ONCE)
-#define HT15_AUDIO_IMPLEMENTATION_ONCE
 
 static f32 calculate_volume(u8 volume){ return ((f32)volume * 0.619191f) - 61.0f; }
 
@@ -578,5 +573,4 @@ static void audio_beep(u16 frequency_hz, u16 duration_ms, i8 volume_db){
 #endif
 }
 
-#endif /* HT15_AUDIO_IMPLEMENTATION_ONCE */
 #endif /* HT15_AUDIO_IMPLEMENTATION */

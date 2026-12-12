@@ -46,25 +46,28 @@ HT15_EXPORT bool8 ht15_run(void);
 #include <pico/bootrom.h>
 
 #define HT15_UTIL_IMPLEMENTATION
-
 #include "util.h"
 
 #define PICO_SSD1681_IMPLEMENTATION
-
 #include"pico_ssd1681.h"
 
 #define PICO_TLV320AIC3100_IMPLEMENTATION
-
 #include "pico_tlv320aic3100.h"
 
 #define RFMODULE_2M70CM_IMPLEMENTATION
-
 #include "pico_rfmodule_2M70CM.h"
 
 #define PICO_MX25L25645_IMPLEMENTATION
-
 #include "pico_mx25l25645.h"
 #include "quadrature_encoder.pio.h"
+
+#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
+#define HT15_AUDIO_IMPLEMENTATION
+#include "audio.h"
+#if !defined(HT15_AUDIO_TOOLKIT)
+#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
+#include "audio_toolkit.h"
+#endif
 
 mutex_t rfmodule_mutex;
 
@@ -138,7 +141,6 @@ u8 current_volume = 0;
 
 u32 selected_channel_khz = 439000;
 
-#include "audio.h"
 #define HTUI_EXTERNAL_EXPORT static
 #define HTUI_IMPLEMENTATION
 #include "ui_bitmaps.h"
@@ -637,13 +639,8 @@ HTUI_EXTERNAL_EXPORT bool8 htui_external_draw(htui_display_draw_command * comman
 #endif /*!defined(MOCK_RADIO)*/
 
 #if !defined(MOCK_RADIO)
-#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
-#endif
-#define HT15_AUDIO_IMPLEMENTATION
-#include "audio.h"
-#if !defined(HT15_AUDIO_TOOLKIT)
-#define HT15_AUDIO_TOOLKIT_IMPLEMENTATION
-#include "audio_toolkit.h"
+
+
 #endif
 
 typedef struct {
@@ -799,7 +796,6 @@ void ht15_run_realtime_core(void){
     while(true){
 #if !defined(MOCK_RADIO)
         audio_apply_mic_source();
-#endif
         //sample encoder and buttons every 1ms
         if((realtime_cycle_count%(realtime_loop_rate_hz/1000)) == 0){
             if(!rfmodule_state.is_keyed){
@@ -933,6 +929,7 @@ void ht15_run_realtime_core(void){
         // }
         // rolling_average_loop_time_us = (rolling_average_loop_time_us  *0.999f) + ((float)loop_start_us * 0.001f);
         loop_target_end_us += loop_time_target_us;
+#endif /*!defined(MOCK_RADIO)*/
     }
 }
 
@@ -997,6 +994,7 @@ static void _ht_render_home(ht_state * ht, void * p_home_state){
 
     if(!p_home_state) return;
     home_state * home = (home_state *)p_home_state;
+    u8 home_width = ui->width;
 
     rect channel_extents[] = {
         {
@@ -1060,17 +1058,16 @@ static void _ht_channel_display_fm_radio(ht_state * ht, bool8 is_selected, rect 
     }
     htui_state * ui = ht->ui;
 
+    /*TODO: we should probably have some sort of type tag on every struct for correctness accross API boundries.*/
+    _ht_fm_state * state = (_ht_fm_state *)p_state;
     if(!state){
         return;
     }
 
-    /*TODO: we should probably have some sort of type tag on every struct for correctness accross API boundries.*/
-    _ht_fm_state * state = (_ht_fm_state *)p_state;
-
     if(is_selected){
-        htui_text(ui, &state->freq_ui_id, extent.x, extent.y, htui_size_normal, "%d", state.freq);
+        htui_text(ui, &state->freq_ui_id, extent.x, extent.y, htui_size_normal, "%d", state->freq);
     }else{
-        htui_text(ui, &state->freq_ui_id, extent.x, extent.y, htui_size_normal, "%d", state.freq);
+        htui_text(ui, &state->freq_ui_id, extent.x, extent.y, htui_size_normal, "%d", state->freq);
     }
 }
 
@@ -1097,15 +1094,14 @@ static void _ht_applications_list_screen(ht_state * ht, void * p_state){
     u32 list_area_id = 0;
     htui_begin_area(ui, &list_area_id);
     ifor(i, ht->applications_size){
-        u32 * id = ids+i;
-        htui_return ret = htui_text(ui, id, 0, start_y, htui_size_normal, "%s", ht->applications[i].name);
+        htui_return ret = htui_text(ui, &ids[i], 0, start_y, htui_size_normal, "%s", ht->applications[i].name);
         if(!ret) continue;
         else if(ret == htui_return_outside_of_screen || ret == htui_return_outside_of_bounding_box) continue;
-        if(!htui_add_border(ui, id, (vec4u8){0, 2, 2, 2})) continue;
-        if(!htui_add_padding(ui, id, (vec4u8){2, 2, 2, 2})) continue;
-        if(!htui_is_selectable(ui, id)) continue;
+        if(!htui_add_border(ui, ids[i], (vec4u8){0, 2, 2, 2})) continue;
+        if(!htui_add_padding(ui, ids[i], (vec4u8){2, 2, 2, 2})) continue;
+        if(!htui_is_selectable(ui, ids[i])) continue;
         rect extent = {0};
-        if(!htui_get_extent(ui, id, &extent));
+        if(!htui_get_extent(ui, ids[i], &extent));
         start_y = extent.y2;
     }
     htui_end(ui, list_area_id);
@@ -1149,14 +1145,10 @@ HT15_EXPORT bool8 ht15_run(void){
     bool8 last_headset_connected = false; // the audio_init() expects the headset to be disconnected at first
     u32 info_id = 0;
     u32 info_id2 = 0;
-    bool8 in_settings = false;
+
     printf("Initalize\n");
     /* In the future the homescreen can be set through the config.*/
     ht_push_screen(&ht, &_ht_render_home, &public_home_state);
-    u64 loop_time_target_us = 10000; //target loop time of 10ms
-    u16 slowest_loop_time_us = 0;
-    float rolling_average_loop_time_us = 0.0f;
-    u64 loop_start_us = time_us_64();
 
     if(!htui_initalize(200, 200, &ui, NULL)){
         return false;
@@ -1173,6 +1165,8 @@ HT15_EXPORT bool8 ht15_run(void){
     ht_push_screen(&ht, _ht_render_home, &home);
 
     while(1){
+        _ht_poll_input(&ht);
+
         if(last_headset_connected != audio_get_headset_attached()){
             last_headset_connected = !last_headset_connected;
             if(last_headset_connected){
@@ -1187,7 +1181,6 @@ HT15_EXPORT bool8 ht15_run(void){
                 printf("Headset Disconnected\n");
             }
         }
-        _ht_poll_input(&ht);
         /* TODO: we need to pass key state down through external modules.*/
         bool8 any_key_pressed = 0;
         bool8 any_key_held = 0;
@@ -1203,32 +1196,12 @@ HT15_EXPORT bool8 ht15_run(void){
             led_status_value = 0;
             audio_beep(4000, 50, calculate_volume(current_volume/2));
         } else if((cycle & 0b111111) == 0b111111) led_status_value = !led_status_value;
-        
+
         if(!(cycle & 0b111111)){
-                htui_area_info main_area_info = { .type = htui_area_type_vertical, };
-                htui_begin_area(&ui_state, &main_area_info);
-                    if(htui_button(&ui_state, &settings_button_id, "settings") == htui_component_state_pressed){
-                        in_settings = true;
-                    }
-                htui_end(&ui_state);
-                _ht_call_current_screen(&ht);
-                if(!htui_end_and_render(&ui_state)){
-                    printf("end and render failed.\n");
-                }
-                if(ht15_handle_key(&ht, key_back, key_state_pressed)){
-                    ht_go_backwards_a_screen(&ht);
-                }
-            }
-        }
 
-        rf_transmit(selected_channel_khz*KHZ, true, 25, (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt());
-            /* Information Bar Area */ htui_begin_area(&ui, &main_area_info);
-                htui_text(&ui, &info_id, 140, 10, htui_size_small, "%.2fV", get_battery_voltage());
-                htui_text(&ui, &info_id, 100, 10, htui_size_small, "%02i", current_volume);
-                htui_text(&ui, &info_id, 70, 10, htui_size_small, rfmodule_state.is_keyed ? "RX" : "TX");
-            htui_end(&ui);
-
-            htui_area_info screen_area_info = { .type = htui_area_type_horizontal, };
+            htui_text(&ui, &info_id, 140, 10, htui_size_small, "%.2fV", get_battery_voltage());
+            htui_text(&ui, &info_id, 100, 10, htui_size_small, "%02i", current_volume);
+            htui_text(&ui, &info_id, 70, 10, htui_size_small, rfmodule_state.is_keyed ? "RX" : "TX");
 
             _ht_call_current_screen(&ht);
 
@@ -1240,7 +1213,7 @@ HT15_EXPORT bool8 ht15_run(void){
             }
         }
 
-        rf_transmit(selected_channel_khz*KHZ, true, 25, key_states[key_ptt] == key_state_pressed);
+        rf_transmit(selected_channel_khz*KHZ, true, 25, ht15_handle_key(&ht, key_ptt, key_state_pressed) || audio_get_headset_ptt());
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
         //control loop timing, track slowest loop time and rolling average for performance monitoring

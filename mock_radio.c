@@ -32,7 +32,27 @@ void sleep_us(UNUSED uint64_t us){
 }
 
 #define MOCK_RADIO
+
 #include "pico_rfmodule_2M70CM.h"
+typedef int tlv320aic3100_t;
+#include "audio.h"
+static f32 calculate_volume(u8 volume){ return 0.0f;}
+static void audio_beep(u16 frequency_hz, u16 duration_ms, i8 volume_db){ return; }
+static i32 audio_get_sample(void){return 0;}
+static void audio_play_sample(i32 sample){return;}
+static void audio_amp_set_volume(u8 volume){return;}
+static void audio_stop_system_clock(void){return;}
+static void audio_start_system_clock(void){return;}
+static void audio_amp_reset_hard(void){return;}
+static void audio_codec_I2S_init(u32 sample_rate){return;}
+static bool8 audio_get_headset_attached(void){return false;}
+static bool8 audio_get_headset_ptt(void){return false;}
+static void audio_init(u8 default_volume){return;}
+static void audio_set_route_speaker_path(bool8 enable){return;}
+static void audio_set_route_headset_path(bool8 enable){return;}
+static void audio_set_route_headset_mic_path(bool8 enable){return;}
+static void audio_set_mic_source(bool8 external){return;}
+static void audio_apply_mic_source(void){return;}
 
 rfmodule_error_code_t rfmodule_2m70cm_set_tx_data_raw(UNUSED rfmodule_2m70cm_state_t *dev, UNUSED u8 data){
     return RFMODULE_ERROR_SUCCESS;
@@ -102,6 +122,7 @@ static void rf_transmit(u64 UNUSED frequency_hz, bool8 UNUSED amp_enable, f32 UN
 
 }
 
+#define HTUI_EXTERNAL_EXPORT static
 #define HTUI_IMPLEMENTATION
 #include "ui_bitmaps.h"
 #define HT15_UTIL_IMPLEMENTATION
@@ -386,10 +407,7 @@ void mock_debug_ui_draw(const char *voltage, const char *tx, const char *volume,
     {
         FILE *f = fopen("mock_ui_snapshot.ppm", "wb");
         if(f){
-            fprintf(f, "P6
-%d %d
-255
-", WIDTH, HEIGHT);
+            fprintf(f, "P6 %d %d 255 ", WIDTH, HEIGHT);
             for(int y = 0; y < HEIGHT; y++){
                 for(int x = 0; x < WIDTH; x++){
                     int white = test_bit_at_index(fake_display_pixels, y * WIDTH + x);

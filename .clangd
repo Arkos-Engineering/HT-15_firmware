@@ -1,5 +1,5 @@
 CompileFlags:
-    Add: [-xc, -std=c99, -pedantic, -Wall, -Wextra, -DPICO_SSD1681_IMPLEMENTATION]
+    Add: [-xc, -std=c99, -pedantic, -Wall, -Wextra, -DPICO_SSD1681_IMPLEMENTATION, -DHTUI_IMPLEMENTATION]
 ---
 If:
     PathMatch: [mock_radio.c, png_to_bitmap.c]

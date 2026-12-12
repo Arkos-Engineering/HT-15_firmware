@@ -203,8 +203,8 @@ _HTUI_EXPORT bool8 htui_initalize(u8 width, u8 height, htui_state * state, void 
 _HTUI_EXPORT bool8 htui_end_and_render(htui_state * state);
 
 
-_HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * id, vec2u8 start, u8 size, c_str format, ...);
-_HTUI_EXPORT htui_return htui_bit_image(htui_state * state, u32 * id, vec2u8 start, vec2u8 size, u8 * bits);
+_HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * id, u8 x, u8 y, u8 size, c_str format, ...);
+_HTUI_EXPORT htui_return htui_bit_image(htui_state * state, u32 * id, u8 x, u8 y, vec2u8 size, u8 * bits);
 
 _HTUI_EXPORT htui_return htui_add_margin(htui_state * state, u32 id, vec4u8 margin);
 _HTUI_EXPORT htui_return htui_add_border(htui_state * state, u32 id, vec4u8 border);
@@ -212,7 +212,7 @@ _HTUI_EXPORT htui_return htui_add_padding(htui_state * state, u32 id, vec4u8 pad
 _HTUI_EXPORT htui_return htui_is_selectable(htui_state * state, u32 id);
 /* returns what the current size and position of the element would be on the ui. 
  * this should be supper fast to grab as the ui should be keeping track of this to know if it has to send pixels or clean the screen*/
-_HTUI_EXPORT htui_return htui_get_extent(htui_state * state, u32 component_id, rect * out_extent);
+_HTUI_EXPORT htui_return htui_get_extent(htui_state * state, u32 id, rect * out_extent);
 
 _HTUI_EXPORT htui_return htui_begin_area(htui_state * state, u32 * id);
 /*Wraps a border arround the element including its margin, is used it insert borders*/
@@ -222,7 +222,6 @@ _HTUI_EXPORT htui_return htui_limit_extent(htui_state * state, u32 id, rect exte
 /** ends operation for component or area*/
 _HTUI_EXPORT htui_return htui_end(htui_state * state, u32 id);
 
-#define HTUI_IMPLEMENTATION
 #if defined(HTUI_IMPLEMENTATION)
 
 #include <stdbool.h>
@@ -231,7 +230,6 @@ _HTUI_EXPORT htui_return htui_end(htui_state * state, u32 id);
 #include <stdarg.h>
 #include <inttypes.h>
 #include <stdlib.h>
-#define HT15_UTIL_IMPLEMENTATION
 #include "util.h"
 
 /*TODO: have this sized based on some external macros also have it be a bitset*/
@@ -412,6 +410,36 @@ static bool8 _htui_try_get_next_component_id(htui_state * state, u32 * component
         return true;
 }
 
+_HTUI_EXPORT htui_return htui_bit_image(htui_state * state, u32 * id, u8 x, u8 y, vec2u8 size, u8 * bits){
+
+        return htui_return_success;
+}
+
+_HTUI_EXPORT htui_return htui_add_margin(htui_state * state, u32 id, vec4u8 margin){
+
+        return htui_return_success;
+}
+
+_HTUI_EXPORT htui_return htui_add_border(htui_state * state, u32 id, vec4u8 border){
+
+        return htui_return_success;
+}
+
+_HTUI_EXPORT htui_return htui_add_padding(htui_state * state, u32 id, vec4u8 padding){
+
+        return htui_return_success;
+}
+
+_HTUI_EXPORT htui_return htui_is_selectable(htui_state * state, u32 id){
+
+        return htui_return_success;
+}
+
+_HTUI_EXPORT htui_return htui_get_extent(htui_state * state, u32 id, rect * out_extent){
+
+        return htui_return_success;
+}
+
 _HTUI_EXPORT htui_return htui_begin_area(htui_state * state, u32 * componet_id){
         htui_command command = {
                 .type = htui_command_type_begin_area_vertical,
@@ -421,8 +449,9 @@ _HTUI_EXPORT htui_return htui_begin_area(htui_state * state, u32 * componet_id){
         return true;
 }
 
-_HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * component_id, u8 x, u8 y, u8 size, c_str format, ...){
-        if(!_htui_try_get_next_component_id(state, component_id)) return htui_component_state_error;
+_HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * id, u8 x, u8 y, u8 size, c_str format, ...){
+        bool8 ret = _htui_try_get_next_component_id(state, id);
+        if(!ret) return htui_return_error;
         va_list args;
         va_start(args, format);
         int printed_size = vsnprintf(buffer + state->buffer_usage, buffer_size - state->buffer_usage, format, args);
@@ -432,18 +461,18 @@ _HTUI_EXPORT htui_return htui_text(htui_state * state, u32 * component_id, u8 x,
                 .type = htui_command_type_text,
                 .text = buffer + state->buffer_usage,
                 .text_size = printed_size,
-                .component_id = *component_id,
+                .component_id = *id,
                 .size = size,
                 .handle_size = 0,
                 .xy = (vec2u8){.x = x, .y = y},
         };
 
-        if(!_htui_push_back_command(state, &text_command)) return htui_component_state_error;
+        if(!_htui_push_back_command(state, &text_command)) return htui_return_error;
 
         /* TODO: custom allocators.*/
         state->buffer_usage += printed_size + 1;
 
-        return htui_component_state_success;
+        return htui_return_success;
 }
 
 /* TODO: check that we are in an area here.*/
@@ -452,6 +481,8 @@ _HTUI_EXPORT htui_return htui_end(htui_state * state, u32 component_id){
                 .type = htui_command_type_end_area,
         };
         _htui_push_back_command(state, &command);
+
+        return htui_return_success;
 }
 
 #endif /* HTUI_IMPLEMENTATION */
