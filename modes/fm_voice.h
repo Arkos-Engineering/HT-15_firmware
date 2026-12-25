@@ -13,7 +13,7 @@ typedef struct {
     i16 close_dbm; /* default -87 */
 } fm_voice_settings;
 
-#define FM_VOICE_BANDWIDTH_HZ 25000 /* until rf_set_bandwidth picks another. 17000 gives 5 kHz deviation. */
+#define FM_VOICE_BANDWIDTH_HZ 17000 /* until rf_set_bandwidth picks another. 5 kHz deviation, like other radios on 25 kHz channels. */
 #define FM_VOICE_AUDIO_HZ 3500      /* highest audio frequency */
 
 extern const ht_mode ht_mode_fm_voice;
