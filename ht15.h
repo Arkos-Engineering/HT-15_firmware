@@ -110,6 +110,8 @@ u32 encoder_last_value = 0;
 
 u8 encoder_debounce_state = 0;
 
+static volatile i32 encoder_clicks; /* the realtime loop counts, the main loop reads */
+
 u8 last_volume = 0;
 
 u8 current_volume = 0;
@@ -443,13 +445,7 @@ static void encoder_init(){
 static i8 encoder_get_difference(){
     encoder_debounce_state=((encoder_debounce_state<<1) | gpio_get(pin_encoder_a)) & 0b111;/* store the last three states of the encoder A pin */
     if(encoder_debounce_state==0b100){
-        if(gpio_get(pin_encoder_b)){
-            printf("Channel +\n");
-            return 1;
-        } else{
-            printf("Channel -\n");
-            return -1;
-        }
+        return gpio_get(pin_encoder_b) ? 1 : -1;
     }
     return 0;
     // Below is for PIO. cant use it on prototype because of pin assignment issues mentioned in encoder_init()
@@ -461,6 +457,32 @@ static i8 encoder_get_difference(){
     // return difference;
 }
 
+/**
+ * @brief Count encoder clicks. Call it on every pass of the realtime loop.
+ *
+ * Reads the pins once a millisecond. The main loop decides what the clicks
+ * do. This goes away when the encoder moves to a PIO, which counts by itself.
+ */
+static void encoder_poll(void){
+    static u32 last_us;
+    u32 now_us = time_us_32();
+    if(now_us - last_us < 1000u) return;
+    last_us = now_us;
+    encoder_clicks += encoder_get_difference();
+}
+
+/**
+ * @brief Get the encoder clicks since the last call. Main loop only.
+ *
+ * @return  Clicks, positive for channel up.
+ */
+static i32 encoder_take_clicks(void){
+    static i32 last_clicks;
+    i32 clicks = encoder_clicks;
+    i32 difference = clicks - last_clicks;
+    last_clicks = clicks;
+    return difference;
+}
 
 static inline void _ht_poll_input(ht_state * ht){
     u32 columns = array_size(button_power_pin);
@@ -661,11 +683,6 @@ HT15_EXPORT bool8 ht15_initalize(void){
 
 u64 realtime_loop_rate_hz = AUDIO_SAMPLE_RATE;
 void ht15_run_realtime_core(void){
-    bool8 up_pressed = false;
-    bool8 down_pressed = false;
-    u32 last_channel_khz = rf_io.frequency_hz / KHZ;
-    u32 selected_channel_khz = last_channel_khz;
-    u64 realtime_cycle_count = 0;
     u64 loop_time_target_us = 1000000/realtime_loop_rate_hz;
     u16 slowest_loop_time_us = 0;
     f32 rolling_average_loop_time_us = 0.0f;
@@ -677,52 +694,12 @@ void ht15_run_realtime_core(void){
 #if !defined(MOCK_RADIO)
         audio_apply_mic_source();
 #endif
-        /* sample encoder and buttons every 1ms */
-        if((realtime_cycle_count%(realtime_loop_rate_hz/1000)) == 0){
-            if(!rf_io.transmitting){
-                selected_channel_khz += encoder_get_difference()*25;
-                if (key_states[key_up] == key_state_pressed){
-                    if(up_pressed){} else{
-                        selected_channel_khz += 1000;
-                        up_pressed = true;
-                    }
-                } else{
-                    up_pressed = false;
-                }
-                if (key_states[key_down] == key_state_pressed){
-                    if(down_pressed){} else{
-                        selected_channel_khz -= 1000;
-                        down_pressed = true;
-                    }
-                } else{
-                    down_pressed = false;
-                }
-                /* enforce HAM bands and roll between 2M and 70CM */
-                if(selected_channel_khz > 220000){
-                    if(selected_channel_khz>440000){
-                        selected_channel_khz -= 296000;
-                    } else if(selected_channel_khz<420000){
-                        selected_channel_khz -= 272000;
-                    }
-                } else {
-                    if(selected_channel_khz>148000){
-                        selected_channel_khz += 272000;
-                    } else if(selected_channel_khz<144000){
-                        selected_channel_khz += 296000;
-                    }
-                }
-                if(selected_channel_khz != last_channel_khz){
-                    rf_io.frequency_hz = selected_channel_khz * KHZ;
-                    last_channel_khz = selected_channel_khz;
-                }
-            }
-        }
+        encoder_poll();
         rf_update();
         i32 mic = rf_io.transmitting ? audio_get_sample() : 0;
         i32 speaker;
         if(rf_process(&mic, &speaker, 1)) audio_play_sample(speaker);
 
-        realtime_cycle_count += 1;
         current_time_us = time_us_64();
         if(rf_io.radio_clock){
             loop_target_end_us = current_time_us; /* the radio's clock already set the pace */
@@ -844,6 +821,69 @@ HT15_EXPORT bool8 ht15_handle_key(ht_state * ht, key_tag key, key_state state){
 }
 
 /**
+ * @brief Act on the encoder and the buttons that control the radio.
+ *
+ * Encoder: 25 kHz per click. Up and down: 1 MHz. #: next mode. Side 1:
+ * monitor. PTT: transmit. Tuning and mode changes are ignored while
+ * transmitting. Only changes rf_io. The radio core passes that to the chip.
+ */
+static void ht_handle_radio_input(void){
+    static bool8 up_pressed = false;
+    static bool8 down_pressed = false;
+    static bool8 hash_pressed = false;
+    static u32 mode_index = 0;
+    i32 clicks = encoder_take_clicks(); /* also while transmitting, so those clicks are dropped and not saved up */
+    bool8 hash_down = key_states[key_hash] == key_state_pressed;
+
+    if(!rf_io.transmitting){
+        u32 last_channel_khz = rf_io.frequency_hz / KHZ;
+        u32 selected_channel_khz = last_channel_khz + clicks*25;
+        if(clicks) printf("Channel %+ld\n", (long)clicks);
+        if (key_states[key_up] == key_state_pressed){
+            if(up_pressed){} else{
+                selected_channel_khz += 1000;
+                up_pressed = true;
+            }
+        } else{
+            up_pressed = false;
+        }
+        if (key_states[key_down] == key_state_pressed){
+            if(down_pressed){} else{
+                selected_channel_khz -= 1000;
+                down_pressed = true;
+            }
+        } else{
+            down_pressed = false;
+        }
+        /* enforce HAM bands and roll between 2M and 70CM */
+        if(selected_channel_khz > 220000){
+            if(selected_channel_khz>440000){
+                selected_channel_khz -= 296000;
+            } else if(selected_channel_khz<420000){
+                selected_channel_khz -= 272000;
+            }
+        } else {
+            if(selected_channel_khz>148000){
+                selected_channel_khz += 272000;
+            } else if(selected_channel_khz<144000){
+                selected_channel_khz += 296000;
+            }
+        }
+        if(selected_channel_khz != last_channel_khz) rf_io.frequency_hz = selected_channel_khz * KHZ;
+
+        if(hash_down && !hash_pressed){
+            mode_index = (mode_index + 1) % ht_mode_count;
+            rf_io.mode = ht_modes[mode_index];
+        }
+    }
+    hash_pressed = hash_down;
+    rf_io.monitor = key_states[key_side1] != key_state_released;
+
+    __dmb(); /* PTT goes last, so the radio never transmits on the old frequency or mode */
+    rf_io.ptt = (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt();
+}
+
+/**
  * @brief Print what the receiver is doing, every five seconds.
  */
 static void ht_log_receive(void){
@@ -895,6 +935,7 @@ HT15_EXPORT bool8 ht15_run(void){
             }
         }
         _ht_poll_input(&ht);
+        ht_handle_radio_input();
         /* TODO: we need to pass key state down through external modules.*/
         bool8 any_key_pressed = 0;
         bool8 any_key_held = 0;
@@ -983,20 +1024,6 @@ HT15_EXPORT bool8 ht15_run(void){
                     ht_go_backwards_a_screen(&ht);
                 }
             }
-        }
-        {
-            static bool8 hash_was_down = 0;
-            static u32 mode_index = 0;
-            bool8 hash_down = key_states[key_hash] == key_state_pressed;
-            rf_io.monitor = key_states[key_side1] != key_state_released;
-            /* # cycles FM / CW while receiving. */
-            if(hash_down && !hash_was_down && !rf_io.transmitting){
-                mode_index = (mode_index + 1) % ht_mode_count;
-                rf_io.mode = ht_modes[mode_index];
-            }
-            hash_was_down = hash_down;
-            __dmb();
-            rf_io.ptt = (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt();
         }
         ht_log_receive();
         gpio_put(pin_led_status, led_status_value);
