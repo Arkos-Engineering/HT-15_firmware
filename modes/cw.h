@@ -31,8 +31,6 @@ extern const ht_mode ht_mode_cw;
 #endif /* HT15_MODE_CW_H */
 
 #if defined(HT15_MODE_CW_IMPLEMENTATION)
-#if !defined(HT15_MODE_CW_IMPLEMENTATION_ONCE)
-#define HT15_MODE_CW_IMPLEMENTATION_ONCE
 
 #include <math.h>
 
@@ -135,5 +133,4 @@ const ht_mode ht_mode_cw = {
 }
 #endif
 
-#endif /* HT15_MODE_CW_IMPLEMENTATION_ONCE */
 #endif /* HT15_MODE_CW_IMPLEMENTATION */

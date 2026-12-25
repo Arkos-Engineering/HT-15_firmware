@@ -20,8 +20,6 @@ extern const u32 ht_mode_count;
 #endif /* HT15_MODE_REGISTRY_H */
 
 #if defined(HT15_MODE_REGISTRY_IMPLEMENTATION)
-#if !defined(HT15_MODE_REGISTRY_IMPLEMENTATION_ONCE)
-#define HT15_MODE_REGISTRY_IMPLEMENTATION_ONCE
 
 #define HT15_MODE_FM_VOICE_IMPLEMENTATION
 #include "modes/fm_voice.h"
@@ -35,5 +33,4 @@ const ht_mode *const ht_modes[] = {
 };
 const u32 ht_mode_count = array_size(ht_modes);
 
-#endif /* HT15_MODE_REGISTRY_IMPLEMENTATION_ONCE */
 #endif /* HT15_MODE_REGISTRY_IMPLEMENTATION */

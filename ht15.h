@@ -58,6 +58,7 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #define HT15_RF_IMPLEMENTATION
 #include "rf/rf.h"
+#undef HT15_RF_IMPLEMENTATION /* the modes include rf.h again */
 
 #define HT15_MODE_REGISTRY_IMPLEMENTATION
 #include "modes/registry.h"

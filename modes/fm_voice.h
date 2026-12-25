@@ -25,8 +25,6 @@ extern const ht_mode ht_mode_fm_voice;
 #endif /* HT15_MODE_FM_VOICE_H */
 
 #if defined(HT15_MODE_FM_VOICE_IMPLEMENTATION)
-#if !defined(HT15_MODE_FM_VOICE_IMPLEMENTATION_ONCE)
-#define HT15_MODE_FM_VOICE_IMPLEMENTATION_ONCE
 
 #include <math.h>
 
@@ -117,5 +115,4 @@ const ht_mode ht_mode_fm_voice = {
 }
 #endif
 
-#endif /* HT15_MODE_FM_VOICE_IMPLEMENTATION_ONCE */
 #endif /* HT15_MODE_FM_VOICE_IMPLEMENTATION */

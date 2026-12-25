@@ -159,8 +159,6 @@ u32 rf_rx_bandwidth_hz(void);
 #endif /* HT15_RF_H */
 
 #if defined(HT15_RF_IMPLEMENTATION)
-#if !defined(HT15_RF_IMPLEMENTATION_ONCE)
-#define HT15_RF_IMPLEMENTATION_ONCE
 
 #define RFMODULE_2M70CM_IMPLEMENTATION
 #include "rf/modules/rfmodule_2m70cm.h"
@@ -259,5 +257,4 @@ u32 rf_bandwidth_hz(void){
 }
 #endif
 
-#endif /* HT15_RF_IMPLEMENTATION_ONCE */
 #endif /* HT15_RF_IMPLEMENTATION */
