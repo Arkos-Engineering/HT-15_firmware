@@ -53,6 +53,8 @@ typedef struct {
     u32 max_sample_rate_hz;
     f32 tx_dbm_min;
     f32 tx_dbm_max;
+    u32 tx_bandwidth_min_hz;
+    u32 tx_bandwidth_max_hz;
 } rf_caps;
 
 typedef struct {
@@ -102,6 +104,8 @@ typedef struct rf_module_ops {
     u32 (*read_samples)(void *self, i16 *out, u32 max_count);
     u32 (*write_samples)(void *self, const i16 *in, u32 count);
     u32 (*rx_bandwidth_hz)(void *self);
+    rf_err (*set_tx_bandwidth)(void *self, u32 hz);
+    u32 (*tx_bandwidth_hz)(void *self);
 } rf_module_ops;
 
 typedef struct {

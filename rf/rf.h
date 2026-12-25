@@ -25,6 +25,12 @@ u32 rf_read_samples(i16 *out, u32 max_count);
 u32 rf_write_samples(const i16 *in, u32 count);
 u32 rf_rx_bandwidth_hz(void);
 
+/* How wide the transmitted FM signal is, in Hz. rf_get_caps has the range.
+ * Takes effect the next time the radio transmits, and stays set when the mode changes. 0 goes back to the mode's own width.
+ * A carrier such as CW has no width to set, so it is not affected and rf_tx_bandwidth_hz returns 0. */
+rf_err rf_set_tx_bandwidth(u32 hz);
+u32 rf_tx_bandwidth_hz(void);
+
 #if defined(__cplusplus)
 }
 #endif
@@ -111,6 +117,16 @@ u32 rf_write_samples(const i16 *in, u32 count){
 u32 rf_rx_bandwidth_hz(void){
     if(!rf_active.ops || !rf_active.ops->rx_bandwidth_hz) return 0;
     return rf_active.ops->rx_bandwidth_hz(rf_active.self);
+}
+
+rf_err rf_set_tx_bandwidth(u32 hz){
+    if(!rf_active.ops || !rf_active.ops->set_tx_bandwidth) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->set_tx_bandwidth(rf_active.self, hz);
+}
+
+u32 rf_tx_bandwidth_hz(void){
+    if(!rf_active.ops || !rf_active.ops->tx_bandwidth_hz) return 0;
+    return rf_active.ops->tx_bandwidth_hz(rf_active.self);
 }
 
 #if defined(__cplusplus)
