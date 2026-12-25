@@ -253,7 +253,10 @@ static void ht_rf_apply_ptt(bool8 keyed){
     if((bool8)rf_keyed == keyed) return;
     if(keyed){
         rf_set_tx_power(&g_rf, 25.0f);
-        rf_set_state(&g_rf, RF_STATE_TX);
+        if(rf_set_state(&g_rf, RF_STATE_TX) != RF_OK){
+            printf("RF can't transmit on %lu kHz\n", (unsigned long)selected_channel_khz);
+            return;
+        }
     } else {
         rf_set_state(&g_rf, RF_STATE_RX);
     }

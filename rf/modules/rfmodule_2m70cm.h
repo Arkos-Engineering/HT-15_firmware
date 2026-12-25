@@ -60,14 +60,34 @@ void rfmodule_2m70cm_bind(rf_module *module, rfmodule_2m70cm_t *dev);
 #include "hardware/i2c.h"
 #include "hardware/gpio.h"
 
-static const rf_band rfmodule_2m70cm_bands[] = {
-    { 136700u * KHZ, 162u * MHZ },
-    { 162u * MHZ,    192u * MHZ },
-    { 205u * MHZ,    240u * MHZ },
-    { 273300u * KHZ, 320u * MHZ },
-    { 410u * MHZ,    480u * MHZ },
-    { 820u * MHZ,    960u * MHZ },
+/* Limits of this module. drivers/cc1200.h still tunes everything the chip can. */
+
+/* US ham bands. */
+static const rf_band rfmodule_2m70cm_tx_bands[] = {
+    { 144u * MHZ, 148u * MHZ },
+    { 420u * MHZ, 450u * MHZ },
 };
+
+/* The two CC1200 synthesizer bands that hold 2M and 70CM. */
+static const rf_band rfmodule_2m70cm_rx_bands[] = {
+    { 136700u * KHZ, 160u * MHZ },
+    { 410u * MHZ,    480u * MHZ },
+};
+
+static bool8 rfmodule_in_bands(const rf_band *bands, u32 count, u32 hz){
+    ifor(i, count){
+        if(hz >= bands[i].lo_hz && hz <= bands[i].hi_hz) return 1;
+    }
+    return 0;
+}
+
+static bool8 rfmodule_can_tx(u32 hz){
+    return rfmodule_in_bands(rfmodule_2m70cm_tx_bands, array_size(rfmodule_2m70cm_tx_bands), hz);
+}
+
+static bool8 rfmodule_can_rx(u32 hz){
+    return rfmodule_in_bands(rfmodule_2m70cm_rx_bands, array_size(rfmodule_2m70cm_rx_bands), hz);
+}
 
 static void rfmodule_spi_transfer(void *ctx, const u8 *tx, u8 *rx, u32 n){
     rfmodule_2m70cm_t *dev = ctx;
@@ -243,8 +263,10 @@ static const rf_caps *rfmodule_get_caps(void *self){
     static const rf_caps caps = {
         .name = "2M70CM",
         .paths = RF_PATH_FM_BASEBAND | RF_PATH_CARRIER,
-        .bands = rfmodule_2m70cm_bands,
-        .band_count = (u8)(sizeof(rfmodule_2m70cm_bands) / sizeof(rfmodule_2m70cm_bands[0])),
+        .tx_bands = rfmodule_2m70cm_tx_bands,
+        .tx_band_count = (u8)array_size(rfmodule_2m70cm_tx_bands),
+        .rx_bands = rfmodule_2m70cm_rx_bands,
+        .rx_band_count = (u8)array_size(rfmodule_2m70cm_rx_bands),
         .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
         .tx_dbm_min = 25.0f,
         .tx_dbm_max = 30.0f,
@@ -267,6 +289,7 @@ static rf_err rfmodule_configure(void *self, const rf_path_config *cfg){
 static rf_err rfmodule_set_frequency(void *self, u32 hz){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
+    if(dev->radio_state == RF_STATE_TX ? !rfmodule_can_tx(hz) : !rfmodule_can_rx(hz)) return RF_ERR_PARAM;
     if(!cc1200_set_frequency(&dev->radio, hz)) return RF_ERR_PARAM;
     if(rfmodule_baseband_path(dev->active_path) && dev->radio_state == RF_STATE_RX){
         rfmodule_reassert_baseband(dev);
@@ -297,6 +320,7 @@ static rf_err rfmodule_set_state(void *self, rf_state state){
     if(!rfmodule_baseband_path(dev->active_path)) return RF_ERR_PARAM;
 
     if(state == RF_STATE_TX){
+        if(!rfmodule_can_tx(dev->radio.current_frequency)) return RF_ERR_PARAM;
         cc1200_write_cmd(&dev->radio, CC1200_CMD_SIDLE);
         rfmodule_set_amp(dev, 1);
         rfmodule_program_power(dev);

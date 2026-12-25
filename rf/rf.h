@@ -46,8 +46,10 @@ typedef struct {
 typedef struct {
     c_str name;
     u32 paths;
-    const rf_band *bands;
-    u8 band_count;
+    const rf_band *tx_bands;
+    u8 tx_band_count;
+    const rf_band *rx_bands;
+    u8 rx_band_count;
     u32 max_sample_rate_hz;
     f32 tx_dbm_min;
     f32 tx_dbm_max;
