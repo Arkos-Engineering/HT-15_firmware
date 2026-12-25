@@ -69,11 +69,10 @@ HT15_EXPORT bool8 ht15_run(void);
 #define RF_CMD_Q_SIZE 8u
 typedef enum {
     RF_CMD_PTT = 1,
-    RF_CMD_MODE,
+    RF_CMD_NEXT_MODE,
 } rf_cmd_kind;
 typedef struct {
     u8 kind;
-    u8 mode_index;
     bool8 ptt;
 } rf_cmd;
 
@@ -88,7 +87,8 @@ static _Atomic u32 rf_cmd_r;
 #define HT_RF_MODE_MEM 64
 static u8 ht_rf_mode_mem[HT_RF_MODE_MEM];
 static const ht_mode *ht_rf_mode;
-static u8 ht_rf_mode_index;
+static volatile u8 ht_rf_mode_index; /* written by core 1, shown on screen by core 0 */
+static bool8 ht_rf_next_mode_pending;
 
 mx25_state_t extflash_state = {
     .config = {
@@ -260,11 +260,24 @@ static void ht_rf_apply_ptt(bool8 keyed){
     if(ht_rf_mode && ht_rf_mode->set_ptt) ht_rf_mode->set_ptt(ht_rf_mode_mem, keyed);
 }
 
+/* Skips a mode that will not start. The last try is the current mode, so the radio is never left without one. */
+static void ht_rf_next_mode(void){
+    u8 start = ht_rf_mode_index;
+    for(u32 i = 1; i <= HT_MODE_COUNT; i++){
+        if(ht_rf_use_mode((u8)((start + i) % HT_MODE_COUNT))) return;
+    }
+}
+
 static void ht_rf_drain_cmds(void){
     rf_cmd cmd;
     while(rf_cmd_take(&cmd)){
         if(cmd.kind == RF_CMD_PTT) ht_rf_apply_ptt(cmd.ptt);
-        else if(cmd.kind == RF_CMD_MODE && !rf_keyed) ht_rf_use_mode(cmd.mode_index);
+        else if(cmd.kind == RF_CMD_NEXT_MODE) ht_rf_next_mode_pending = 1;
+        /* A request that arrives while transmitting waits for the end of the transmission. */
+        if(ht_rf_next_mode_pending && !rf_keyed){
+            ht_rf_next_mode_pending = 0;
+            ht_rf_next_mode();
+        }
     }
 }
 
@@ -1079,6 +1092,9 @@ HT15_EXPORT bool8 ht15_run(void){
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 24, 48, ht15_string, 5, 1, SSD1681_FONT_32);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 28, 80, proto_string, 18, 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 44, 130, channel_string, (uint16_t)strlen(channel_string), 1, SSD1681_FONT_16);
+                char mode_string[5]; /* padded so a shorter name erases a longer one */
+                snprintf(mode_string, sizeof(mode_string), "%-4s", ht_modes[ht_rf_mode_index]->name);
+                ssd1681_draw_string(SSD1681_COLOR_BLACK, 92, 154, mode_string, (uint16_t)strlen(mode_string), 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 20, 190, arkos_string, 20, 1, SSD1681_FONT_8);
                 if(should_clean_display){
                     should_clean_display = ssd1681_write_buffer_and_update_if_ready(SSD1681_UPDATE_FAST_FULL)? 0 : 1;
@@ -1124,7 +1140,6 @@ HT15_EXPORT bool8 ht15_run(void){
         {
             static bool8 hash_was_down = 0;
             static bool8 ptt_posted = 0;
-            static u8 posted_mode = 0;
             bool8 ptt = (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt();
             bool8 hash_down = key_states[key_hash] == key_state_pressed;
             if(ptt != ptt_posted){
@@ -1133,14 +1148,8 @@ HT15_EXPORT bool8 ht15_run(void){
             }
             /* # cycles FM / CW while receiving. */
             if(hash_down && !hash_was_down && !rf_keyed){
-                rf_cmd cmd = {
-                    .kind = RF_CMD_MODE,
-                    .mode_index = (u8)((posted_mode + 1u) % HT_MODE_COUNT),
-                };
-                if(rf_cmd_post(cmd)){
-                    posted_mode = cmd.mode_index;
-                    hash_was_down = 1;
-                }
+                rf_cmd cmd = { .kind = RF_CMD_NEXT_MODE };
+                if(rf_cmd_post(cmd)) hash_was_down = 1;
             } else {
                 hash_was_down = hash_down;
             }
