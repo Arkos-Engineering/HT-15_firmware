@@ -57,8 +57,7 @@ HT15_EXPORT bool8 ht15_run(void);
 #include "pico_tlv320aic3100.h"
 
 #define HT15_RF_IMPLEMENTATION
-#define RFMODULE_2M70CM_IMPLEMENTATION
-#include "rf/modules/rfmodule_2m70cm.h"
+#include "rf/rf.h"
 
 #define HT15_MODE_REGISTRY_IMPLEMENTATION
 #include "modes/registry.h"
@@ -79,8 +78,6 @@ typedef struct {
     bool8 ptt;
 } rf_cmd;
 
-static rfmodule_2m70cm_t g_rf_dev;
-static rf_module g_rf;
 static volatile bool8 rf_keyed;
 static volatile i16 rf_rssi_dbm = -128;
 static volatile u8 rf_cs;
@@ -234,16 +231,14 @@ static bool8 ht_rf_use_mode(u8 index){
     }
     memset(ht_rf_mode_mem, 0, mode->state_size);
     if(!mode->init(ht_rf_mode_mem, 0, &cfg)) return 0;
-    if(g_rf.ops){
-        rf_err err = rf_configure(&g_rf, &cfg);
-        if(err != RF_OK){
-            printf("RF mode %s unsupported (%d)\n", mode->name, (int)err);
-            return 0;
-        }
-        rf_set_frequency(&g_rf, selected_channel_khz * KHZ);
-        rf_set_tx_power(&g_rf, 25.0f);
-        rf_set_state(&g_rf, RF_STATE_RX);
+    rf_err err = rf_configure(&cfg);
+    if(err != RF_OK){
+        printf("RF mode %s unsupported (%d)\n", mode->name, (int)err);
+        return 0;
     }
+    rf_set_frequency(selected_channel_khz * KHZ);
+    rf_set_tx_power(25.0f);
+    rf_set_state(RF_STATE_RX);
     ht_rf_mode = mode;
     ht_rf_mode_index = index;
     rf_keyed = 0;
@@ -254,13 +249,13 @@ static bool8 ht_rf_use_mode(u8 index){
 static void ht_rf_apply_ptt(bool8 keyed){
     if((bool8)rf_keyed == keyed) return;
     if(keyed){
-        rf_set_tx_power(&g_rf, 25.0f);
-        if(rf_set_state(&g_rf, RF_STATE_TX) != RF_OK){
+        rf_set_tx_power(25.0f);
+        if(rf_set_state(RF_STATE_TX) != RF_OK){
             printf("RF can't transmit on %lu kHz\n", (unsigned long)selected_channel_khz);
             return;
         }
     } else {
-        rf_set_state(&g_rf, RF_STATE_RX);
+        rf_set_state(RF_STATE_RX);
     }
     rf_keyed = keyed;
     if(ht_rf_mode && ht_rf_mode->set_ptt) ht_rf_mode->set_ptt(ht_rf_mode_mem, keyed);
@@ -287,27 +282,8 @@ static void ht_rf_drain_cmds(void){
     }
 }
 
-static void rf_init(void){
-    rfmodule_2m70cm_config_t cfg = {
-        .spi_port = spi0,
-        .spi_pin_mosi = pin_rf_sdi,
-        .spi_pin_miso = pin_rf_sdo,
-        .spi_pin_sck = pin_rf_sclk,
-        .spi_pin_cs = pin_rf_sel,
-        .spi_baudrate = 10 * MHZ,
-        .spi_shared = false,
-        .i2c_port = i2c1,
-        .i2c_pin_sda = pin_i2c1_sda,
-        .i2c_pin_scl = pin_i2c1_scl,
-        .i2c_baudrate = 100 * KHZ,
-        .i2c_shared = true,
-        .pin_gpio0 = pin_rf_gpio0,
-        .pin_gpio1 = pin_rf_gpio1,
-        .pin_gpio2 = pin_rf_gpio2,
-        .pin_gpio3 = pin_rf_gpio3,
-    };
-    rfmodule_2m70cm_bind(&g_rf, &g_rf_dev);
-    if(rf_module_init(&g_rf, &cfg) != RF_OK){
+static void ht_rf_init(void){
+    if(rf_init() != RF_OK){
         printf("Error initializing RF module!\n");
         return;
     }
@@ -766,7 +742,7 @@ HT15_EXPORT bool8 ht15_initalize(void){
     printf("initalize encoder\n");
     encoder_init();
     printf("initalize rf\n");
-    rf_init();
+    ht_rf_init();
     printf("initalize audio codec\n");
     audio_init(current_volume);
     printf("initalize onboard flash\n");
@@ -841,7 +817,7 @@ void ht15_run_realtime_core(void){
                     }
                 }
                 if(selected_channel_khz != last_channel_khz){
-                    rf_set_frequency(&g_rf, selected_channel_khz * KHZ);
+                    rf_set_frequency(selected_channel_khz * KHZ);
                     last_channel_khz = selected_channel_khz;
                 }
             }
@@ -859,7 +835,7 @@ void ht15_run_realtime_core(void){
             io.rssi_dbm = (f32)rf_rssi_dbm;
             io.time_us = loop_target_end_us;
             if(ht_rf_mode && ht_rf_mode->process) ht_rf_mode->process(ht_rf_mode_mem, &io);
-            rf_write_samples(&g_rf, &rf_out, 1);
+            rf_write_samples(&rf_out, 1);
             rx_cfm_last = (i16)(rf_out / RF_FM_COUNT_STEP);
             if(io.emit_audio) audio_play_sample(spk);
         } else{
@@ -868,7 +844,7 @@ void ht15_run_realtime_core(void){
             if(++rx_squelch_div >= (u32)(realtime_loop_rate_hz / 125u)){
                 rx_squelch_div = 0;
                 rf_rssi rssi = {0};
-                if(rf_read_rssi(&g_rf, &rssi) == RF_OK){
+                if(rf_read_rssi(&rssi) == RF_OK){
                     rf_cs = rssi.carrier_sense;
                     if(rssi.valid) rf_rssi_dbm = (i16)rssi.dbm;
                 }
@@ -879,7 +855,7 @@ void ht15_run_realtime_core(void){
                 i32 spk = 0;
                 ht_mode_io io = {0};
                 /* Free-run at symbol rate; CLKEN_CFM on GPIO2 (IOCFG2=29) for later sync. */
-                rf_read_samples(&g_rf, &rf_in, 1);
+                rf_read_samples(&rf_in, 1);
                 io.rf_in = &rf_in;
                 io.speaker = &spk;
                 io.count = 1;
@@ -895,7 +871,7 @@ void ht15_run_realtime_core(void){
                     rx_cfm_log_div = 0;
                     printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s\n",
                         (int)rf_rssi_dbm, (unsigned)rf_cs, (unsigned)rx_squelch_open,
-                        (int)rx_cfm_last, (unsigned long)rf_rx_bandwidth_hz(&g_rf),
+                        (int)rx_cfm_last, (unsigned long)rf_rx_bandwidth_hz(),
                         ht_rf_mode ? ht_rf_mode->name : "?");
                 }
             }

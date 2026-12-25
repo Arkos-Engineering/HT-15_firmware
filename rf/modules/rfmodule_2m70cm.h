@@ -1,10 +1,10 @@
 /* 2m/70cm module: CC1200 plus the board PA, reset line, and FM/CW register profile.
- * ht15 talks to this only through rf.h. */
+ * Implements rf_module.h. Only rf.h includes this. */
 
 #if !defined(RFMODULE_2M70CM_H)
 #define RFMODULE_2M70CM_H
 
-#include "rf/rf.h"
+#include "rf/rf_module.h"
 
 #if defined(RFMODULE_2M70CM_IMPLEMENTATION)
 #define CC1200_IMPLEMENTATION
@@ -16,28 +16,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    void *spi_port;
-    u8 spi_pin_mosi;
-    u8 spi_pin_miso;
-    u8 spi_pin_sck;
-    u8 spi_pin_cs;
-    u32 spi_baudrate;
-    bool8 spi_shared;
-
-    void *i2c_port;
-    u8 i2c_pin_sda;
-    u8 i2c_pin_scl;
-    u32 i2c_baudrate;
-    bool8 i2c_shared;
-
-    u8 pin_gpio0; /* CC1200 reset */
-    u8 pin_gpio1; /* PA enable, active low */
-    u8 pin_gpio2;
-    u8 pin_gpio3;
-} rfmodule_2m70cm_config_t;
-
-typedef struct {
-    rfmodule_2m70cm_config_t config;
+    rf_module_hw config; /* gpio0 = CC1200 reset, gpio1 = PA enable, active low */
     cc1200_t radio;
     rf_path_config path_cfg;
     rf_path active_path;
@@ -224,10 +203,10 @@ static void rfmodule_announce(rfmodule_2m70cm_t *dev){
         cc1200_read_register(&dev->radio, CC1200_REG_MDMCFG0));
 }
 
-static rf_err rfmodule_init(void *self, const void *hw){
+static rf_err rfmodule_init(void *self, const rf_module_hw *hw){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
-    if(hw) dev->config = *(const rfmodule_2m70cm_config_t *)hw;
+    if(hw) dev->config = *hw;
     dev->tx_dbm = 25.0f;
     dev->active_path = RF_PATH_NONE;
     dev->radio_state = RF_STATE_IDLE;
