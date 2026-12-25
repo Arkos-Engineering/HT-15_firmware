@@ -90,6 +90,7 @@ static u8 ht_rf_mode_mem[HT_RF_MODE_MEM];
 static const ht_mode *ht_rf_mode;
 static volatile u8 ht_rf_mode_index; /* written by core 1, shown on screen by core 0 */
 static bool8 ht_rf_next_mode_pending;
+static bool8 ht_rf_squelch_open;
 
 mx25_state_t extflash_state = {
     .config = {
@@ -242,6 +243,7 @@ static bool8 ht_rf_use_mode(u8 index){
     rf_set_state(RF_STATE_RX);
     ht_rf_mode = mode;
     ht_rf_mode_index = index;
+    ht_rf_squelch_open = 0;
     rf_keyed = 0;
     printf("RF mode %s\n", mode->name);
     return 1;
@@ -792,7 +794,6 @@ void ht15_run_realtime_core(void){
     i16 rx_cfm_last = 0;
     u32 rx_cfm_log_div = 0;
     u32 rx_squelch_div = 0;
-    bool8 rx_squelch_open = false;
     u64 realtime_cycle_count = 0;
     u64 loop_time_target_us = 1000000/realtime_loop_rate_hz;
     u16 slowest_loop_time_us = 0;
@@ -864,7 +865,7 @@ void ht15_run_realtime_core(void){
             if(io.emit_audio) audio_play_sample(spk);
         } else{
             bool8 rssi_fresh = 0;
-            /* Squelch ~125 Hz. side1 = monitor, passed into the mode. */
+            /* Squelch ~125 Hz. The mode decides. side1 = monitor. */
             if(++rx_squelch_div >= (u32)(realtime_loop_rate_hz / 125u)){
                 rx_squelch_div = 0;
                 rf_rssi rssi = {0};
@@ -885,16 +886,17 @@ void ht15_run_realtime_core(void){
                 io.count = 1;
                 io.monitor = (key_states[key_side1] != key_state_released);
                 io.rssi_dbm = (f32)rf_rssi_dbm;
-                io.rssi_fresh = (bool8)(rssi_fresh && i == 0);
+                io.squelch_open = ht_rf_squelch_open;
+                if(rssi_fresh && i == 0 && ht_rf_mode) io.squelch_open = ht_mode_squelch(ht_rf_mode, ht_rf_mode_mem, &io);
+                ht_rf_squelch_open = io.squelch_open;
                 io.time_us = loop_target_end_us;
                 if(ht_rf_mode && ht_rf_mode->process) ht_rf_mode->process(ht_rf_mode_mem, &io);
-                rx_squelch_open = io.squelch_open;
                 rx_cfm_last = (i16)(rf_in / RF_FM_COUNT_STEP);
                 if(io.emit_audio) audio_play_sample(spk);
                 if(++rx_cfm_log_div >= (u32)(realtime_loop_rate_hz * 5u)){
                     rx_cfm_log_div = 0;
                     printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s clock=%s\n",
-                        (int)rf_rssi_dbm, (unsigned)rf_cs, (unsigned)rx_squelch_open,
+                        (int)rf_rssi_dbm, (unsigned)rf_cs, (unsigned)ht_rf_squelch_open,
                         (int)rx_cfm_last, (unsigned long)rf_rx_bandwidth_hz(),
                         ht_rf_mode ? ht_rf_mode->name : "?",
                         rf_sample_clock() ? "radio" : "timer");

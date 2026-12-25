@@ -42,7 +42,7 @@ typedef struct {
     u16 sidetone_hz;
     i16 open_dbm;
     i16 close_dbm;
-    bool8 open;
+    bool8 open; /* a carrier is above the threshold, without counting monitor */
     f32 phase; /* cycles, 0 to 1 */
     f32 level; /* fade position, 0 to 1 */
 } cw_state;
@@ -72,6 +72,22 @@ static void cw_set_ptt(void *v, bool8 keyed){
 }
 
 /**
+ * @brief CW squelch. Follows the carrier with no closing delay.
+ *
+ * A delay like the one in FM would run the dots and dashes together. Monitor
+ * also counts as open, but it does not start the tone.
+ *
+ * @param v   CW state from cw_init.
+ * @param io  Signal level and monitor button.
+ * @return    1 if open.
+ */
+static bool8 cw_squelch(void *v, const ht_mode_io *io){
+    cw_state *st = v;
+    st->open = io->rssi_dbm >= (f32)(st->open ? st->close_dbm : st->open_dbm);
+    return st->open || io->monitor;
+}
+
+/**
  * @brief Run CW for one block of samples.
  *
  * Transmit: sends silence, so the carrier stays unmodulated, and plays the
@@ -80,17 +96,11 @@ static void cw_set_ptt(void *v, bool8 keyed){
  * does not click.
  *
  * @param v   CW state from cw_init.
- * @param io  Samples, signal level and buttons in; audio and squelch out.
+ * @param io  Samples and buttons in; audio out.
  */
 static void cw_process(void *v, ht_mode_io *io){
     cw_state *st = v;
     if(!st || !io) return;
-
-    /* No close delay, unlike FM: it would run the dots and dashes together. */
-    if(!io->ptt && io->rssi_fresh){
-        st->open = io->rssi_dbm >= (f32)(st->open ? st->close_dbm : st->open_dbm);
-    }
-    io->squelch_open = !io->ptt && (st->open || io->monitor);
 
     bool8 tone_on = io->ptt ? st->sidetone_hz != 0 : (st->open && !io->monitor);
     f32 tone_hz = st->sidetone_hz ? (f32)st->sidetone_hz : (f32)CW_DEFAULT_TONE_HZ;
@@ -126,6 +136,7 @@ const ht_mode ht_mode_cw = {
     .state_size = sizeof(cw_state),
     .init = cw_init,
     .process = cw_process,
+    .squelch = cw_squelch,
     .set_ptt = cw_set_ptt,
 };
 
