@@ -87,7 +87,7 @@ static void fm_voice_process(void *v, ht_mode_io *io){
     if(!io) return;
 
     for(u32 i = 0; i < io->count; i++){
-        if(io->ptt){
+        if(io->transmitting){
             i32 pcm = io->mic ? io->mic[i] : 0;
             if(io->rf_out) io->rf_out[i] = (i16)lround(((f64)pcm * 63.0 * RF_FM_COUNT_STEP) / (f64)INT32_MAX);
         } else if(io->squelch_open && io->speaker && io->rf_in){

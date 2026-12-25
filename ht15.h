@@ -58,7 +58,6 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #define HT15_RF_IMPLEMENTATION
 #include "rf/rf.h"
-#undef HT15_RF_IMPLEMENTATION /* the modes include rf.h again */
 
 #define HT15_MODE_REGISTRY_IMPLEMENTATION
 #include "modes/registry.h"
@@ -67,30 +66,6 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #include "pico_mx25l25645.h"
 #include "quadrature_encoder.pio.h"
-
-/* Core 1 owns the radio. Core 0 posts PTT and mode changes here. */
-#define RF_CMD_Q_SIZE 8u
-typedef enum {
-    RF_CMD_PTT = 1,
-    RF_CMD_NEXT_MODE,
-} rf_cmd_kind;
-typedef struct {
-    u8 kind;
-    bool8 ptt;
-} rf_cmd;
-
-static volatile bool8 rf_keyed;
-static volatile i16 rf_rssi_dbm = -128;
-static volatile u8 rf_cs;
-static rf_cmd rf_cmd_q[RF_CMD_Q_SIZE];
-static _Atomic u32 rf_cmd_w;
-static _Atomic u32 rf_cmd_r;
-#define HT_RF_MODE_MEM 64
-static u8 ht_rf_mode_mem[HT_RF_MODE_MEM];
-static const ht_mode *ht_rf_mode;
-static volatile u8 ht_rf_mode_index; /* written by core 1, shown on screen by core 0 */
-static bool8 ht_rf_next_mode_pending;
-static bool8 ht_rf_squelch_open;
 
 mx25_state_t extflash_state = {
     .config = {
@@ -138,8 +113,6 @@ u8 encoder_debounce_state = 0;
 u8 last_volume = 0;
 
 u8 current_volume = 0;
-
-u32 selected_channel_khz = 439000;
 
 #include "audio.h"
 
@@ -199,110 +172,6 @@ static void spi1_force_select(spi1_device device){
     gpio_put(pin_sd_cs,      !(device == spi1_device_sd));
 }
 
-/* Core 1 is the radio engine: it is the only code that touches the module.
- * Core 0 posts PTT and mode changes. Frequency stays here because the encoder is sampled here. */
-
-static bool8 rf_cmd_post(rf_cmd cmd){
-    u32 w = atomic_load_explicit(&rf_cmd_w, memory_order_relaxed);
-    u32 r = atomic_load_explicit(&rf_cmd_r, memory_order_acquire);
-    u32 next = (w + 1u) & (RF_CMD_Q_SIZE - 1u);
-    if(next == r) return 0;
-    rf_cmd_q[w] = cmd;
-    atomic_store_explicit(&rf_cmd_w, next, memory_order_release);
-    return 1;
-}
-
-static bool8 rf_cmd_take(rf_cmd *out){
-    u32 r = atomic_load_explicit(&rf_cmd_r, memory_order_relaxed);
-    u32 w = atomic_load_explicit(&rf_cmd_w, memory_order_acquire);
-    if(r == w) return 0;
-    *out = rf_cmd_q[r];
-    atomic_store_explicit(&rf_cmd_r, (r + 1u) & (RF_CMD_Q_SIZE - 1u), memory_order_release);
-    return 1;
-}
-
-static bool8 ht_rf_use_mode(u8 index){
-    const ht_mode *mode;
-    rf_path_config cfg = {0};
-    if(index >= ht_mode_count) return 0;
-    mode = ht_modes[index];
-    if(!mode || mode->abi_version != HT_MODE_ABI_VERSION) return 0;
-    if(mode->state_size > HT_RF_MODE_MEM){
-        printf("RF mode %s state %lu exceeds %u\n", mode->name, (unsigned long)mode->state_size, HT_RF_MODE_MEM);
-        return 0;
-    }
-    memset(ht_rf_mode_mem, 0, mode->state_size);
-    if(!mode->init(ht_rf_mode_mem, 0, &cfg)) return 0;
-    rf_err err = rf_configure(&cfg);
-    if(err != RF_OK){
-        printf("RF mode %s unsupported (%d)\n", mode->name, (int)err);
-        return 0;
-    }
-    rf_set_frequency(selected_channel_khz * KHZ);
-    rf_set_tx_power(25.0f);
-    rf_set_state(RF_STATE_RX);
-    ht_rf_mode = mode;
-    ht_rf_mode_index = index;
-    ht_rf_squelch_open = 0;
-    rf_keyed = 0;
-    printf("RF mode %s\n", mode->name);
-    return 1;
-}
-
-/**
- * @brief Start or stop transmitting. Radio core only.
- *
- * Stays in receive if the frequency is outside the transmit bands. Does
- * nothing if the radio is already in that state.
- *
- * @param keyed  1 to transmit, 0 to receive.
- */
-static void ht_rf_apply_ptt(bool8 keyed){
-    if((bool8)rf_keyed == keyed) return;
-    if(keyed){
-        rf_set_tx_power(25.0f);
-        if(rf_set_state(RF_STATE_TX) != RF_OK){
-            printf("RF can't transmit on %lu kHz\n", (unsigned long)selected_channel_khz);
-            return;
-        }
-    } else {
-        rf_set_state(RF_STATE_RX);
-    }
-    rf_keyed = keyed;
-    if(ht_rf_mode && ht_rf_mode->set_ptt) ht_rf_mode->set_ptt(ht_rf_mode_mem, keyed);
-}
-
-/**
- * @brief Switch to the next mode in ht_modes. Radio core only.
- *
- * Skips a mode that will not start. The last try is the current mode, so the
- * radio is never left without one.
- */
-static void ht_rf_next_mode(void){
-    u8 start = ht_rf_mode_index;
-    for(u32 i = 1; i <= ht_mode_count; i++){
-        if(ht_rf_use_mode((u8)((start + i) % ht_mode_count))) return;
-    }
-}
-
-/**
- * @brief Carry out the PTT and mode changes core 0 posted. Radio core only.
- *
- * A mode change that arrives while transmitting waits until PTT is released.
- */
-static void ht_rf_drain_cmds(void){
-    rf_cmd cmd;
-    while(rf_cmd_take(&cmd)){
-        if(cmd.kind == RF_CMD_PTT) ht_rf_apply_ptt(cmd.ptt);
-        else if(cmd.kind == RF_CMD_NEXT_MODE) ht_rf_next_mode_pending = 1;
-        /* A request that arrives while transmitting waits for the end of the transmission. */
-        if(ht_rf_next_mode_pending && !rf_keyed){
-            ht_rf_next_mode_pending = 0;
-            ht_rf_next_mode();
-        }
-    }
-}
-
 /**
  * @brief Start the RF module and the first mode, FM.
  *
@@ -313,7 +182,11 @@ static void ht_rf_init(void){
         printf("Error initializing RF module!\n");
         return;
     }
-    if(!ht_rf_use_mode(0)){
+    rf_io.mode = ht_modes[0];
+    rf_io.frequency_hz = 439 * MHZ;
+    rf_io.tx_dbm = 25.0f;
+    rf_update();
+    if(!rf_io.active_mode){
         printf("Error starting FM mode\n");
     }
 }
@@ -790,10 +663,8 @@ u64 realtime_loop_rate_hz = AUDIO_SAMPLE_RATE;
 void ht15_run_realtime_core(void){
     bool8 up_pressed = false;
     bool8 down_pressed = false;
-    u32 last_channel_khz = 0;
-    i16 rx_cfm_last = 0;
-    u32 rx_cfm_log_div = 0;
-    u32 rx_squelch_div = 0;
+    u32 last_channel_khz = rf_io.frequency_hz / KHZ;
+    u32 selected_channel_khz = last_channel_khz;
     u64 realtime_cycle_count = 0;
     u64 loop_time_target_us = 1000000/realtime_loop_rate_hz;
     u16 slowest_loop_time_us = 0;
@@ -806,10 +677,9 @@ void ht15_run_realtime_core(void){
 #if !defined(MOCK_RADIO)
         audio_apply_mic_source();
 #endif
-        ht_rf_drain_cmds();
         /* sample encoder and buttons every 1ms */
         if((realtime_cycle_count%(realtime_loop_rate_hz/1000)) == 0){
-            if(!rf_keyed){
+            if(!rf_io.transmitting){
                 selected_channel_khz += encoder_get_difference()*25;
                 if (key_states[key_up] == key_state_pressed){
                     if(up_pressed){} else{
@@ -842,70 +712,19 @@ void ht15_run_realtime_core(void){
                     }
                 }
                 if(selected_channel_khz != last_channel_khz){
-                    rf_set_frequency(selected_channel_khz * KHZ);
+                    rf_io.frequency_hz = selected_channel_khz * KHZ;
                     last_channel_khz = selected_channel_khz;
                 }
             }
         }
-        if(rf_keyed){
-            i32 mic = audio_get_sample();
-            i16 rf_out = 0;
-            i32 spk = 0;
-            ht_mode_io io = {0};
-            io.mic = &mic;
-            io.rf_out = &rf_out;
-            io.speaker = &spk;
-            io.count = 1;
-            io.ptt = 1;
-            io.rssi_dbm = (f32)rf_rssi_dbm;
-            io.time_us = loop_target_end_us;
-            if(ht_rf_mode && ht_rf_mode->process) ht_rf_mode->process(ht_rf_mode_mem, &io);
-            rf_write_samples(&rf_out, 1);
-            rx_cfm_last = (i16)(rf_out / RF_FM_COUNT_STEP);
-            if(io.emit_audio) audio_play_sample(spk);
-        } else{
-            bool8 rssi_fresh = 0;
-            /* Squelch ~125 Hz. The mode decides. side1 = monitor. */
-            if(++rx_squelch_div >= (u32)(realtime_loop_rate_hz / 125u)){
-                rx_squelch_div = 0;
-                rf_rssi rssi = {0};
-                if(rf_read_rssi(&rssi) == RF_OK){
-                    rf_cs = rssi.carrier_sense;
-                    if(rssi.valid) rf_rssi_dbm = (i16)rssi.dbm;
-                }
-                rssi_fresh = 1;
-            }
-            for (i8 i=0; i<AUDIO_CODEC_OVERSAMPLING_RATIO; i++){
-                i16 rf_in = 0;
-                i32 spk = 0;
-                ht_mode_io io = {0};
-                /* Waits for the radio's sample clock when it has one. */
-                rf_read_samples(&rf_in, 1);
-                io.rf_in = &rf_in;
-                io.speaker = &spk;
-                io.count = 1;
-                io.monitor = (key_states[key_side1] != key_state_released);
-                io.rssi_dbm = (f32)rf_rssi_dbm;
-                io.squelch_open = ht_rf_squelch_open;
-                if(rssi_fresh && i == 0 && ht_rf_mode) io.squelch_open = ht_mode_squelch(ht_rf_mode, ht_rf_mode_mem, &io);
-                ht_rf_squelch_open = io.squelch_open;
-                io.time_us = loop_target_end_us;
-                if(ht_rf_mode && ht_rf_mode->process) ht_rf_mode->process(ht_rf_mode_mem, &io);
-                rx_cfm_last = (i16)(rf_in / RF_FM_COUNT_STEP);
-                if(io.emit_audio) audio_play_sample(spk);
-                if(++rx_cfm_log_div >= (u32)(realtime_loop_rate_hz * 5u)){
-                    rx_cfm_log_div = 0;
-                    printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s clock=%s\n",
-                        (int)rf_rssi_dbm, (unsigned)rf_cs, (unsigned)ht_rf_squelch_open,
-                        (int)rx_cfm_last, (unsigned long)rf_rx_bandwidth_hz(),
-                        ht_rf_mode ? ht_rf_mode->name : "?",
-                        rf_sample_clock() ? "radio" : "timer");
-                }
-            }
-        }
+        rf_update();
+        i32 mic = rf_io.transmitting ? audio_get_sample() : 0;
+        i32 speaker;
+        if(rf_process(&mic, &speaker, 1)) audio_play_sample(speaker);
+
         realtime_cycle_count += 1;
         current_time_us = time_us_64();
-        if(!rf_keyed && rf_sample_clock()){
+        if(rf_io.radio_clock){
             loop_target_end_us = current_time_us; /* the radio's clock already set the pace */
         } else {
             sleep_us(loop_target_end_us>current_time_us ? loop_target_end_us-current_time_us : 0);
@@ -1024,6 +843,21 @@ HT15_EXPORT bool8 ht15_handle_key(ht_state * ht, key_tag key, key_state state){
     else return false;
 }
 
+/**
+ * @brief Print what the receiver is doing, every five seconds.
+ */
+static void ht_log_receive(void){
+    static u32 last_us = 0;
+    u32 now_us = time_us_32();
+    if(rf_io.transmitting || now_us - last_us < 5000000u) return;
+    last_us = now_us;
+    printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s clock=%s\n",
+        (int)rf_io.rssi_dbm, (unsigned)rf_io.carrier_sense, (unsigned)rf_io.squelch_open,
+        rf_io.rf_in ? *rf_io.rf_in / RF_FM_COUNT_STEP : 0, (unsigned long)rf_io.rx_filter_hz,
+        rf_io.active_mode ? rf_io.active_mode->name : "?",
+        rf_io.radio_clock ? "radio" : "timer");
+}
+
 HT15_EXPORT bool8 ht15_run(void){
     /*TODO: we probably want this in initalize so that we can put radio metadata that can passed down to side loaded modules*/
     ht_state ht = {0};
@@ -1083,12 +917,12 @@ HT15_EXPORT bool8 ht15_run(void){
                 char voltage_string[8];
                 snprintf(voltage_string, sizeof(voltage_string), "%.2fV", get_battery_voltage());
                 char channel_string[16];
-                snprintf(channel_string, sizeof(channel_string), "%.3f", (float)selected_channel_khz / 1000.0f);
+                snprintf(channel_string, sizeof(channel_string), "%.3f", (float)rf_io.frequency_hz / MHZ);
                 char volume_string[8];
                 snprintf(volume_string, sizeof(volume_string), "%02u", (unsigned)current_volume);
                 char rssi_string[6];
-                snprintf(rssi_string, sizeof(rssi_string), "%04d", (int)rf_rssi_dbm);
-                const char *tx_string = rf_keyed ? "TX  " : "  RX";
+                snprintf(rssi_string, sizeof(rssi_string), "%04d", (int)rf_io.rssi_dbm);
+                const char *tx_string = rf_io.transmitting ? "TX  " : "  RX";
                 const char *ht15_string = "HT-15";
                 const char *proto_string = "Prototype Hardware";
                 const char *arkos_string = "ArkosEngineering.com";
@@ -1106,7 +940,7 @@ HT15_EXPORT bool8 ht15_run(void){
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 28, 80, proto_string, 18, 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 44, 130, channel_string, (uint16_t)strlen(channel_string), 1, SSD1681_FONT_16);
                 char mode_string[5]; /* padded so a shorter name erases a longer one */
-                snprintf(mode_string, sizeof(mode_string), "%-4s", ht_modes[ht_rf_mode_index]->name);
+                snprintf(mode_string, sizeof(mode_string), "%-4s", rf_io.active_mode ? rf_io.active_mode->name : "?");
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 92, 154, mode_string, (uint16_t)strlen(mode_string), 1, SSD1681_FONT_8);
                 ssd1681_draw_string(SSD1681_COLOR_BLACK, 20, 190, arkos_string, 20, 1, SSD1681_FONT_8);
                 if(should_clean_display){
@@ -1152,21 +986,19 @@ HT15_EXPORT bool8 ht15_run(void){
         }
         {
             static bool8 hash_was_down = 0;
-            static bool8 ptt_posted = 0;
-            bool8 ptt = (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt();
+            static u32 mode_index = 0;
             bool8 hash_down = key_states[key_hash] == key_state_pressed;
-            if(ptt != ptt_posted){
-                rf_cmd cmd = { .kind = RF_CMD_PTT, .ptt = ptt };
-                if(rf_cmd_post(cmd)) ptt_posted = ptt;
-            }
+            rf_io.monitor = key_states[key_side1] != key_state_released;
             /* # cycles FM / CW while receiving. */
-            if(hash_down && !hash_was_down && !rf_keyed){
-                rf_cmd cmd = { .kind = RF_CMD_NEXT_MODE };
-                if(rf_cmd_post(cmd)) hash_was_down = 1;
-            } else {
-                hash_was_down = hash_down;
+            if(hash_down && !hash_was_down && !rf_io.transmitting){
+                mode_index = (mode_index + 1) % ht_mode_count;
+                rf_io.mode = ht_modes[mode_index];
             }
+            hash_was_down = hash_down;
+            __dmb();
+            rf_io.ptt = (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt();
         }
+        ht_log_receive();
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
         //control loop timing, track slowest loop time and rolling average for performance monitoring

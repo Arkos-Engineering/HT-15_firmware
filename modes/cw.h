@@ -102,7 +102,7 @@ static void cw_process(void *v, ht_mode_io *io){
     cw_state *st = v;
     if(!st || !io) return;
 
-    bool8 tone_on = io->ptt ? st->sidetone_hz != 0 : (st->open && !io->monitor);
+    bool8 tone_on = io->transmitting ? st->sidetone_hz != 0 : (st->open && !io->monitor);
     f32 tone_hz = st->sidetone_hz ? (f32)st->sidetone_hz : (f32)CW_DEFAULT_TONE_HZ;
 
     for(u32 i = 0; i < io->count; i++){
@@ -119,7 +119,7 @@ static void cw_process(void *v, ht_mode_io *io){
             if(st->phase >= 1.0f) st->phase -= 1.0f;
             x = sinf(st->phase * (f32)TAU) * st->level * 0.5f;
             io->emit_audio = 1;
-        } else if(io->monitor && !io->ptt && io->rf_in){
+        } else if(io->monitor && !io->transmitting && io->rf_in){
             /* Same scale as FM voice. */
             x = (f32)(io->rf_in[i] / RF_FM_COUNT_STEP) / 48.0f;
             if(x > 1.0f) x = 1.0f;
