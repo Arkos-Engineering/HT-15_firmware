@@ -605,13 +605,13 @@ u32 cc1200_set_rx_chan_bw(cc1200_t *dev, u32 bandwidth_hz){
         f32 exact_bb = (f32)F_XOSC / (2.0f * (f32)bandwidth_hz * (f32)adc_decs[i]);
         if(exact_bb < (f32)min_bb) exact_bb = (f32)min_bb;
         if(exact_bb > (f32)max_bb[i]) exact_bb = (f32)max_bb[i];
-        u8 bb = (u8)exact_bb; /* round down, so the filter is never narrower than asked */
+        u8 bb = (u8)exact_bb;
         if(bb < min_bb) bb = min_bb;
         if(bb > max_bb[i]) bb = max_bb[i];
 
         f32 actual = _cc1200_rx_filter_bw_hz(adc_decs[i], bb);
         f32 err = actual - (f32)bandwidth_hz;
-        if(err < 0.0f) err = -err;
+        if(err < 0.0f) continue; /* never narrower than asked. If nothing fits, the widest is used. */
 
         /* Prefer higher ADC decimation on ties (iterate 12→24→48, keep last best). */
         if(err <= best_err){

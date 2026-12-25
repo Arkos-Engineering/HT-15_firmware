@@ -115,11 +115,17 @@ static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
  * the transmitted width, and cc1200_set_bw fits the receive filter to the same width.
  * The audio is taken as 3.5 kHz wide, the same as in cc1200_set_bw. */
 #define RFMODULE_AUDIO_HZ 3500u
-#define RFMODULE_BANDWIDTH_MIN_HZ 9500u /* about the narrowest receive filter the chip has */
-#define RFMODULE_BANDWIDTH_MAX_HZ 25000u
+/* The smallest and largest deviation the CC1200 can be set to with its 40 MHz crystal. */
+#define RFMODULE_DEVIATION_MIN_HZ 20u
+#define RFMODULE_DEVIATION_MAX_HZ 623779u
 
 static u32 rfmodule_deviation_hz(const rfmodule_2m70cm_t *dev){
-    if(dev->bandwidth_hz) return dev->bandwidth_hz / 2u - RFMODULE_AUDIO_HZ;
+    if(dev->bandwidth_hz){
+        u32 half = dev->bandwidth_hz / 2u;
+        if(half < RFMODULE_AUDIO_HZ + RFMODULE_DEVIATION_MIN_HZ) return RFMODULE_DEVIATION_MIN_HZ;
+        if(half > RFMODULE_AUDIO_HZ + RFMODULE_DEVIATION_MAX_HZ) return RFMODULE_DEVIATION_MAX_HZ;
+        return half - RFMODULE_AUDIO_HZ;
+    }
     return dev->path_cfg.deviation_hz ? dev->path_cfg.deviation_hz : 5u * KHZ;
 }
 
@@ -187,7 +193,9 @@ static void rfmodule_reassert_baseband(rfmodule_2m70cm_t *dev){
     u8 m2 = cc1200_read_register(radio, CC1200_REG_MDMCFG2);
     cc1200_write_register(radio, CC1200_REG_MDMCFG2, (u8)(m2 | 0x01));
     cc1200_write_register(radio, CC1200_REG_MDMCFG0, 0x41);
-    cc1200_write_register(radio, CC1200_REG_MDMCFG1, 0x00);
+    /* Keep the gain that set_bw picked. It differs from 100 kHz up, and the RSSI offset goes with it. */
+    u8 m1 = cc1200_read_register(radio, CC1200_REG_MDMCFG1);
+    cc1200_write_register(radio, CC1200_REG_MDMCFG1, (u8)(m1 & CC1200_MDMCFG1_DVGA_GAIN_MASK));
     cc1200_write_register(radio, CC1200_REG_PKT_CFG2, 0x03);
     cc1200_write_register(radio, CC1200_REG_IF_MIX_CFG, 0x1C);
     cc1200_write_register(radio, CC1200_REG_DCFILT_CFG, 0x5D);
@@ -268,8 +276,8 @@ static const rf_caps *rfmodule_get_caps(void *self){
         .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
         .tx_dbm_min = 25.0f,
         .tx_dbm_max = 30.0f,
-        .bandwidth_min_hz = RFMODULE_BANDWIDTH_MIN_HZ,
-        .bandwidth_max_hz = RFMODULE_BANDWIDTH_MAX_HZ,
+        .bandwidth_min_hz = 2u * (RFMODULE_DEVIATION_MIN_HZ + RFMODULE_AUDIO_HZ),
+        .bandwidth_max_hz = 2u * (RFMODULE_DEVIATION_MAX_HZ + RFMODULE_AUDIO_HZ),
     };
     return &caps;
 }
@@ -398,7 +406,6 @@ static u32 rfmodule_rx_bandwidth_hz(void *self){
 static rf_err rfmodule_set_bandwidth(void *self, u32 hz){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
-    if(hz && (hz < RFMODULE_BANDWIDTH_MIN_HZ || hz > RFMODULE_BANDWIDTH_MAX_HZ)) return RF_ERR_PARAM;
     dev->bandwidth_hz = hz;
     /* Going back into receive programs the new width. A transmission does that itself when it ends. */
     if(dev->radio_state == RF_STATE_RX) return rfmodule_set_state(dev, RF_STATE_RX);

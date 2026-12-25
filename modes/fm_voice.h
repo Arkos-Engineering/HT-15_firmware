@@ -13,6 +13,9 @@ typedef struct {
     i16 close_dbm; /* default -87 */
 } fm_voice_settings;
 
+/* Peak deviation when no bandwidth has been set. 9 kHz makes a 25 kHz wide signal. */
+#define FM_VOICE_DEVIATION_HZ 9000
+
 extern const ht_mode ht_mode_fm_voice;
 
 #if defined(__cplusplus)
@@ -49,7 +52,7 @@ static bool8 fm_voice_init(void *v, const void *settings, rf_path_config *out_rf
     /* 5 kHz peak. The module programs set_bw(2 * deviation) the way FM did. */
     out_rf->path = RF_PATH_FM_BASEBAND;
     out_rf->sample_rate_hz = AUDIO_SAMPLE_RATE;
-    out_rf->deviation_hz = 5000;
+    out_rf->deviation_hz = FM_VOICE_DEVIATION_HZ;
     return 1;
 }
 
