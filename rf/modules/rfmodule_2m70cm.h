@@ -22,7 +22,7 @@ typedef struct {
     rf_path active_path;
     rf_state radio_state;
     f32 tx_dbm;
-    u32 tx_bandwidth_hz; /* 0 = follow the deviation the mode asked for */
+    u32 bandwidth_hz; /* 0 = follow the deviation the mode asked for */
     bool8 announced;
 } rfmodule_2m70cm_t;
 
@@ -111,24 +111,20 @@ static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
     cc1200_set_output_level(&dev->radio, corrected_dbm - amp_gain_db);
 }
 
-/* The CC1200 has no transmit filter. FM width is 2 x (peak deviation + highest audio frequency), so it is set through
- * the deviation. The audio is taken as 3.5 kHz wide, the same as in cc1200_set_bw. */
-#define RFMODULE_TX_AUDIO_HZ 3500u
-#define RFMODULE_TX_BANDWIDTH_MIN_HZ 8000u
-#define RFMODULE_TX_BANDWIDTH_MAX_HZ 25000u
+/* FM width is 2 x (peak deviation + highest audio frequency). The CC1200 has no transmit filter, so the deviation sets
+ * the transmitted width, and cc1200_set_bw fits the receive filter to the same width.
+ * The audio is taken as 3.5 kHz wide, the same as in cc1200_set_bw. */
+#define RFMODULE_AUDIO_HZ 3500u
+#define RFMODULE_BANDWIDTH_MIN_HZ 9500u /* about the narrowest receive filter the chip has */
+#define RFMODULE_BANDWIDTH_MAX_HZ 25000u
 
-static u32 rfmodule_mode_deviation_hz(const rfmodule_2m70cm_t *dev){
+static u32 rfmodule_deviation_hz(const rfmodule_2m70cm_t *dev){
+    if(dev->bandwidth_hz) return dev->bandwidth_hz / 2u - RFMODULE_AUDIO_HZ;
     return dev->path_cfg.deviation_hz ? dev->path_cfg.deviation_hz : 5u * KHZ;
 }
 
-static u32 rfmodule_tx_deviation_hz(const rfmodule_2m70cm_t *dev){
-    if(dev->active_path != RF_PATH_FM_BASEBAND || !dev->tx_bandwidth_hz) return rfmodule_mode_deviation_hz(dev);
-    return dev->tx_bandwidth_hz / 2u - RFMODULE_TX_AUDIO_HZ;
-}
-
-/* Transparent CFM voice path. Same register block the radio was using for NBFM.
- * The deviation scales the samples both ways, so transmit and receive pass their own. */
-static void rfmodule_apply_baseband(rfmodule_2m70cm_t *dev, u32 deviation_hz){
+/* Transparent CFM voice path. Same register block the radio was using for NBFM. */
+static void rfmodule_apply_baseband(rfmodule_2m70cm_t *dev){
     cc1200_t *radio = &dev->radio;
     cc1200_write_cmd(radio, CC1200_CMD_SIDLE);
 
@@ -182,7 +178,7 @@ static void rfmodule_apply_baseband(rfmodule_2m70cm_t *dev, u32 deviation_hz){
     }
     cc1200_set_upsampler(radio, 64);
     /* set_bw halves this when fm_channel_bw is set, so pass twice the peak deviation. */
-    cc1200_set_bw(radio, deviation_hz * 2u);
+    cc1200_set_bw(radio, rfmodule_deviation_hz(dev) * 2u);
 }
 
 /* set_bw / set_frequency disturb the CFM bits. Put them back. Does not touch the upsampler. */
@@ -220,7 +216,7 @@ static rf_err rfmodule_init(void *self, const rf_module_hw *hw){
     if(!dev) return RF_ERR_PARAM;
     if(hw) dev->config = *hw;
     dev->tx_dbm = 25.0f;
-    dev->tx_bandwidth_hz = 0;
+    dev->bandwidth_hz = 0;
     dev->active_path = RF_PATH_NONE;
     dev->radio_state = RF_STATE_IDLE;
     dev->announced = 0;
@@ -272,8 +268,8 @@ static const rf_caps *rfmodule_get_caps(void *self){
         .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
         .tx_dbm_min = 25.0f,
         .tx_dbm_max = 30.0f,
-        .tx_bandwidth_min_hz = RFMODULE_TX_BANDWIDTH_MIN_HZ,
-        .tx_bandwidth_max_hz = RFMODULE_TX_BANDWIDTH_MAX_HZ,
+        .bandwidth_min_hz = RFMODULE_BANDWIDTH_MIN_HZ,
+        .bandwidth_max_hz = RFMODULE_BANDWIDTH_MAX_HZ,
     };
     return &caps;
 }
@@ -286,7 +282,7 @@ static rf_err rfmodule_configure(void *self, const rf_path_config *cfg){
     if((caps->paths & cfg->path) == 0 || !rfmodule_baseband_path(cfg->path)) return RF_ERR_UNSUPPORTED;
     dev->path_cfg = *cfg;
     dev->active_path = cfg->path;
-    rfmodule_apply_baseband(dev, rfmodule_mode_deviation_hz(dev));
+    rfmodule_apply_baseband(dev);
     return RF_OK;
 }
 
@@ -328,7 +324,7 @@ static rf_err rfmodule_set_state(void *self, rf_state state){
         cc1200_write_cmd(&dev->radio, CC1200_CMD_SIDLE);
         rfmodule_set_amp(dev, 1);
         rfmodule_program_power(dev);
-        rfmodule_apply_baseband(dev, rfmodule_tx_deviation_hz(dev));
+        rfmodule_apply_baseband(dev);
         if(dev->radio.current_frequency){
             cc1200_set_frequency(&dev->radio, dev->radio.current_frequency);
         }
@@ -338,7 +334,7 @@ static rf_err rfmodule_set_state(void *self, rf_state state){
         return RF_OK;
     }
 
-    rfmodule_apply_baseband(dev, rfmodule_mode_deviation_hz(dev));
+    rfmodule_apply_baseband(dev);
     if(dev->radio.current_frequency){
         cc1200_set_frequency(&dev->radio, dev->radio.current_frequency);
     }
@@ -399,19 +395,20 @@ static u32 rfmodule_rx_bandwidth_hz(void *self){
     return dev->radio.current_rx_chan_bw_hz;
 }
 
-/* Only stores the width. The chip is programmed at the next transmit. */
-static rf_err rfmodule_set_tx_bandwidth(void *self, u32 hz){
+static rf_err rfmodule_set_bandwidth(void *self, u32 hz){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
-    if(hz && (hz < RFMODULE_TX_BANDWIDTH_MIN_HZ || hz > RFMODULE_TX_BANDWIDTH_MAX_HZ)) return RF_ERR_PARAM;
-    dev->tx_bandwidth_hz = hz;
+    if(hz && (hz < RFMODULE_BANDWIDTH_MIN_HZ || hz > RFMODULE_BANDWIDTH_MAX_HZ)) return RF_ERR_PARAM;
+    dev->bandwidth_hz = hz;
+    /* Going back into receive programs the new width. A transmission does that itself when it ends. */
+    if(dev->radio_state == RF_STATE_RX) return rfmodule_set_state(dev, RF_STATE_RX);
     return RF_OK;
 }
 
-static u32 rfmodule_tx_bandwidth_hz(void *self){
+static u32 rfmodule_bandwidth_hz(void *self){
     rfmodule_2m70cm_t *dev = self;
-    if(!dev || dev->active_path != RF_PATH_FM_BASEBAND) return 0;
-    return 2u * (rfmodule_tx_deviation_hz(dev) + RFMODULE_TX_AUDIO_HZ);
+    if(!dev) return 0;
+    return 2u * (rfmodule_deviation_hz(dev) + RFMODULE_AUDIO_HZ);
 }
 
 static const rf_module_ops rfmodule_2m70cm_ops = {
@@ -425,8 +422,8 @@ static const rf_module_ops rfmodule_2m70cm_ops = {
     .read_samples = rfmodule_read_samples,
     .write_samples = rfmodule_write_samples,
     .rx_bandwidth_hz = rfmodule_rx_bandwidth_hz,
-    .set_tx_bandwidth = rfmodule_set_tx_bandwidth,
-    .tx_bandwidth_hz = rfmodule_tx_bandwidth_hz,
+    .set_bandwidth = rfmodule_set_bandwidth,
+    .bandwidth_hz = rfmodule_bandwidth_hz,
 };
 
 void rfmodule_2m70cm_bind(rf_module *module, rfmodule_2m70cm_t *dev){

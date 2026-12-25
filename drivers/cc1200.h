@@ -605,7 +605,7 @@ u32 cc1200_set_rx_chan_bw(cc1200_t *dev, u32 bandwidth_hz){
         f32 exact_bb = (f32)F_XOSC / (2.0f * (f32)bandwidth_hz * (f32)adc_decs[i]);
         if(exact_bb < (f32)min_bb) exact_bb = (f32)min_bb;
         if(exact_bb > (f32)max_bb[i]) exact_bb = (f32)max_bb[i];
-        u8 bb = (u8)(exact_bb + 0.5f);
+        u8 bb = (u8)exact_bb; /* round down, so the filter is never narrower than asked */
         if(bb < min_bb) bb = min_bb;
         if(bb > max_bb[i]) bb = max_bb[i];
 
@@ -814,14 +814,11 @@ u32 cc1200_set_bw(cc1200_t *dev, u32 bandwidth_hz){
     u32 rssi_filter_bw;
     u32 reported_bw;
     if(dev->fm_channel_bw){
-        /* Audio to ~3.5 kHz + margin; floor ~20 kHz so ±5 kHz NBFM isn't IF-clipped. */
+        /* Audio to ~3.5 kHz. */
         u32 carson_bw = 2u * (actual_dev_hz + 3500u);
         rssi_filter_bw = carson_bw;
         if(fm_channel_bw_request > rssi_filter_bw){
             rssi_filter_bw = fm_channel_bw_request;
-        }
-        if(rssi_filter_bw < 20000u){
-            rssi_filter_bw = 20000u;
         }
         reported_bw = actual_dev_hz * 2u; /* keep "channel BW" as 2× peak deviation */
         if(reported_bw < 1000u){
