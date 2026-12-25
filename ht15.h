@@ -373,10 +373,7 @@ static void flash_init(void){
     }
 }
 
-/* One-shot bring-up suite for MX25 — not a forever main-loop burn-in.
- * It erases the first 4 KB of the flash and 64 KB at 0x10000, so it is off by default.
- * To test a new board, build with HT15_FLASH_SELFTEST defined. */
-#if defined(HT15_FLASH_SELFTEST)
+/* One-shot bring-up suite for MX25 — not a forever main-loop burn-in. */
 
 static bool8 flash_selftest_done = 0;
 
@@ -509,8 +506,6 @@ static void flash_test(void){
     if(!blk_ff) fails++;
     printf("=== flash selftest done fails=%lu ===\n", (unsigned long)fails);
 }
-
-#endif /* HT15_FLASH_SELFTEST */
 
 static void display_init(){
     ssd1681_config_t display_config;
@@ -757,9 +752,7 @@ HT15_EXPORT bool8 ht15_initalize(void){
     audio_init(current_volume);
     printf("initalize onboard flash\n");
     flash_init();
-#if defined(HT15_FLASH_SELFTEST)
-    flash_test(); /* one-shot before UI; do not run inside draw loop */
-#endif
+    // flash_test(); /* one-shot before UI; do not run inside draw loop */
     // printf("initalize sd\n");
     /* SD card needs to init before anything else because it starts in SD mode and needs to be switched to SPI mode before the display can be used, which shares the same SPI bus */
     // sd_init();
