@@ -26,10 +26,12 @@ extern const u32 ht_mode_count;
 #define HT15_MODE_FM_VOICE_IMPLEMENTATION
 #include "modes/fm_voice.h"
 
-/* modes/cw.h is not built in, and is untested on a radio. To enable it, define HT15_MODE_CW_IMPLEMENTATION
- * and include it here, add &ht_mode_cw to the list, and give the radio core a way to call ht_rf_use_mode(). */
+#define HT15_MODE_CW_IMPLEMENTATION
+#include "modes/cw.h"
+
 const ht_mode *const ht_modes[] = {
     &ht_mode_fm_voice,
+    &ht_mode_cw,
 };
 const u32 ht_mode_count = array_size(ht_modes);
 
