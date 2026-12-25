@@ -246,6 +246,14 @@ static bool8 ht_rf_use_mode(u8 index){
     return 1;
 }
 
+/**
+ * @brief Start or stop transmitting. Radio core only.
+ *
+ * Stays in receive if the frequency is outside the transmit bands. Does
+ * nothing if the radio is already in that state.
+ *
+ * @param keyed  1 to transmit, 0 to receive.
+ */
 static void ht_rf_apply_ptt(bool8 keyed){
     if((bool8)rf_keyed == keyed) return;
     if(keyed){
@@ -261,7 +269,12 @@ static void ht_rf_apply_ptt(bool8 keyed){
     if(ht_rf_mode && ht_rf_mode->set_ptt) ht_rf_mode->set_ptt(ht_rf_mode_mem, keyed);
 }
 
-/* Skips a mode that will not start. The last try is the current mode, so the radio is never left without one. */
+/**
+ * @brief Switch to the next mode in ht_modes. Radio core only.
+ *
+ * Skips a mode that will not start. The last try is the current mode, so the
+ * radio is never left without one.
+ */
 static void ht_rf_next_mode(void){
     u8 start = ht_rf_mode_index;
     for(u32 i = 1; i <= ht_mode_count; i++){
@@ -269,6 +282,11 @@ static void ht_rf_next_mode(void){
     }
 }
 
+/**
+ * @brief Carry out the PTT and mode changes core 0 posted. Radio core only.
+ *
+ * A mode change that arrives while transmitting waits until PTT is released.
+ */
 static void ht_rf_drain_cmds(void){
     rf_cmd cmd;
     while(rf_cmd_take(&cmd)){
@@ -282,6 +300,11 @@ static void ht_rf_drain_cmds(void){
     }
 }
 
+/**
+ * @brief Start the RF module and the first mode, FM.
+ *
+ * Runs on core 0 at startup, before the radio core is launched.
+ */
 static void ht_rf_init(void){
     if(rf_init() != RF_OK){
         printf("Error initializing RF module!\n");

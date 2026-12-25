@@ -11,28 +11,145 @@
 extern "C" {
 #endif
 
-/* Starts the module. Call it before anything else here. */
+/**
+ * @brief Pick the RF module, set up its pins and reset the chip.
+ *
+ * Call it once at startup, before anything else here. The radio stays idle
+ * until rf_configure and rf_set_state.
+ *
+ * @return  RF_OK, or the module's own init error.
+ */
 rf_err rf_init(void);
 
-/* These return an error or 0 when the module does not supply the operation. */
+/* Call these from the radio core (core 1) once it is running. It owns the
+ * chip and its SPI bus. Core 0 only calls them during startup.
+ * They return RF_ERR_UNSUPPORTED or 0 when the module lacks the operation. */
+
+/**
+ * @brief Get what the module can do: paths, bands, sample rate and power.
+ *
+ * @return  The module's limits, or null if there is no module.
+ */
 const rf_caps *rf_get_caps(void);
+
+/**
+ * @brief Set the module up for a mode. The mode fills cfg in its init.
+ *
+ * Leaves the chip idle. Follow with rf_set_state to receive or transmit.
+ * A width from rf_set_bandwidth still wins over cfg->bandwidth_hz.
+ *
+ * @param cfg  Path, sample rate, deviation and bandwidth the mode wants.
+ * @return     RF_OK, RF_ERR_PARAM, or RF_ERR_UNSUPPORTED if the module does
+ *             not have that path.
+ */
 rf_err rf_configure(const rf_path_config *cfg);
+
+/**
+ * @brief Tune the radio. Keeps receiving or transmitting on the new frequency.
+ *
+ * @param hz  Center frequency in Hz.
+ * @return    RF_OK, or RF_ERR_PARAM if the chip can't tune there, or if it is
+ *            transmitting and the frequency is outside the transmit bands.
+ */
 rf_err rf_set_frequency(u32 hz);
+
+/**
+ * @brief Set the transmit power. Applies right away if transmitting.
+ *
+ * @param dbm  Power at the module output in dBm. The module clamps it to the
+ *             range in rf_get_caps.
+ * @return     RF_OK, or RF_ERR_UNSUPPORTED.
+ */
 rf_err rf_set_tx_power(f32 dbm);
+
+/**
+ * @brief Switch between idle, receive and transmit.
+ *
+ * Programs the whole path again, including the bandwidth, so it is also how
+ * stored settings reach the chip. Call rf_configure first.
+ *
+ * @param state  RF_STATE_IDLE, RF_STATE_RX or RF_STATE_TX.
+ * @return       RF_OK, or RF_ERR_PARAM if nothing is configured or the
+ *               frequency is outside the transmit bands.
+ */
 rf_err rf_set_state(rf_state state);
+
+/**
+ * @brief Read the received signal strength and carrier sense.
+ *
+ * @param out  Out: dbm is only updated when valid is 1.
+ * @return     RF_OK, RF_ERR_PARAM, or RF_ERR_UNSUPPORTED while the module is
+ *             transmitting audio.
+ */
 rf_err rf_read_rssi(rf_rssi *out);
+
+/**
+ * @brief Read received samples.
+ *
+ * Waits for the next sample when rf_sample_clock is 1. Otherwise returns the
+ * latest one right away and the caller sets the pace.
+ *
+ * @param out        Out: samples, where full scale is the peak deviation.
+ * @param max_count  Room in out. The 2M/70CM module gives one per call.
+ * @return           Number of samples written to out.
+ */
 u32 rf_read_samples(i16 *out, u32 max_count);
+
+/**
+ * @brief Send transmit samples, at the sample rate given to rf_configure.
+ *
+ * Never waits for the radio. The module does its own filtering.
+ *
+ * @param in     Samples, where full scale is the peak deviation.
+ * @param count  Samples in in. The 2M/70CM module takes one per call.
+ * @return       Number of samples taken.
+ */
 u32 rf_write_samples(const i16 *in, u32 count);
-/* 1 = rf_read_samples waits for the radio's sample clock, so the caller should not time the loop itself. */
+
+/**
+ * @brief True if rf_read_samples waits for the radio's own sample clock.
+ *
+ * The caller should then not time its loop as well. Turns 0 if that clock
+ * stops or runs at the wrong rate.
+ *
+ * @return  1 if the radio sets the pace, 0 if the caller has to.
+ */
 bool8 rf_sample_clock(void);
 
-/* Sets the transmit and receive bandwidth in Hz. Takes any value and gets as close as the module can.
- * The receive filter goes to the next step up, never down. FM voice sets the transmit width with the deviation.
- * Applies right away while receiving, or at the end of a transmission. It stays set when the mode changes.
- * 0 goes back to the mode's own bandwidth. */
+/**
+ * @brief Set the transmit and receive bandwidth.
+ *
+ * Takes any value and gets as close as the module can. The receive filter
+ * goes to the next step up, never down. FM voice sets the transmit width with
+ * the deviation. In CW only the receive filter changes.
+ *
+ * While receiving, the chip is programmed before this returns. While
+ * transmitting, the value is held and programmed when PTT is released. It
+ * stays set when the mode changes.
+ *
+ * @param hz  Bandwidth in Hz, or 0 for the mode's own.
+ * @return    RF_OK, or an error from restarting receive.
+ */
 rf_err rf_set_bandwidth(u32 hz);
+
+/**
+ * @brief Report the bandwidth asked for. Does not change anything.
+ *
+ * This is the last rf_set_bandwidth value, or the mode's own if none is set,
+ * limited to what the module can do.
+ *
+ * @return  Bandwidth in Hz, or 0 if there is no module.
+ */
 u32 rf_bandwidth_hz(void);
-/* The receive filter step in use. */
+
+/**
+ * @brief Report the receive filter width on the chip. Does not change anything.
+ *
+ * The chip only has certain widths, so this can be wider than the bandwidth
+ * asked for. Use rf_set_bandwidth to set it.
+ *
+ * @return  Filter width in Hz, or 0 if there is no module.
+ */
 u32 rf_rx_bandwidth_hz(void);
 
 #if defined(__cplusplus)

@@ -97,6 +97,14 @@ static const rf_band rfmodule_2m70cm_rx_bands[] = {
     { 820u * MHZ,    960u * MHZ },
 };
 
+/**
+ * @brief True if hz is inside one of the transmit bands.
+ *
+ * Only checks the center frequency, not the edges of the signal.
+ *
+ * @param hz  Center frequency in Hz.
+ * @return    1 if transmitting is allowed there, 0 otherwise.
+ */
 static bool8 rfmodule_can_tx(u32 hz){
     ifor(i, array_size(rfmodule_2m70cm_tx_bands)){
         if(hz >= rfmodule_2m70cm_tx_bands[i].lo_hz && hz <= rfmodule_2m70cm_tx_bands[i].hi_hz) return 1;
@@ -141,6 +149,15 @@ static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
 #define RFMODULE_BANDWIDTH_MAX_HZ 1666667u /* widest receive filter. The narrowest is 9470 Hz. */
 #define RFMODULE_DEVIATION_MIN_HZ 20u      /* one step. 0 would send no modulation. */
 
+/**
+ * @brief Report the bandwidth to use. Does not write to the chip.
+ *
+ * Takes the rfmodule_set_bandwidth value, else the mode's, else the default,
+ * and limits it to the widest receive filter.
+ *
+ * @param self  Module state.
+ * @return      Bandwidth in Hz, or 0 if self is null.
+ */
 static u32 rfmodule_bandwidth_hz(void *self){
     rfmodule_2m70cm_t *dev = self;
     u32 hz;
@@ -150,9 +167,18 @@ static u32 rfmodule_bandwidth_hz(void *self){
     return hz > RFMODULE_BANDWIDTH_MAX_HZ ? RFMODULE_BANDWIDTH_MAX_HZ : hz;
 }
 
+/**
+ * @brief Work out the peak FM deviation to program.
+ *
+ * If the mode gave fm_audio_hz, the deviation follows the bandwidth, because
+ * an FM signal is 2 x (peak deviation + highest audio frequency) wide.
+ * Otherwise it is the mode's deviation_hz, or 5 kHz if that is 0.
+ *
+ * @param dev  Module state.
+ * @return     Peak deviation in Hz, never less than one chip step.
+ */
 static u32 rfmodule_deviation_hz(rfmodule_2m70cm_t *dev){
     if(dev->path_cfg.fm_audio_hz){
-        /* An FM signal is 2 x (peak deviation + highest audio frequency) wide. */
         u32 half = rfmodule_bandwidth_hz(dev) / 2u;
         u32 min_half = dev->path_cfg.fm_audio_hz + RFMODULE_DEVIATION_MIN_HZ;
         return half < min_half ? RFMODULE_DEVIATION_MIN_HZ : half - dev->path_cfg.fm_audio_hz;
@@ -246,6 +272,9 @@ static bool8 rfmodule_baseband_path(rf_path path){
     return path == RF_PATH_FM_BASEBAND || path == RF_PATH_CARRIER;
 }
 
+/**
+ * @brief Audio sample rate the mode asked for, or AUDIO_SAMPLE_RATE if 0.
+ */
 static u32 rfmodule_sample_rate_hz(const rfmodule_2m70cm_t *dev){
     return dev->path_cfg.sample_rate_hz ? dev->path_cfg.sample_rate_hz : AUDIO_SAMPLE_RATE;
 }
@@ -260,6 +289,9 @@ static u32 rfmodule_sample_rate_hz(const rfmodule_2m70cm_t *dev){
 static f32 rfmodule_tx_taps[RFMODULE_TX_PHASES][RFMODULE_TX_TAPS];
 static rfmodule_2m70cm_t *rfmodule_tx_dev;
 
+/**
+ * @brief Modified Bessel function I0, for the Kaiser window.
+ */
 static f32 rfmodule_bessel_i0(f32 x){
     f32 sum = 1.0f, term = 1.0f;
     for(u32 k = 1; k < 20; k++){
@@ -269,7 +301,12 @@ static f32 rfmodule_bessel_i0(f32 x){
     return sum;
 }
 
-/* Kaiser-windowed sinc, one row per position between two audio samples. */
+/**
+ * @brief Fill the transmit low-pass table. Runs once, from rfmodule_init.
+ *
+ * Kaiser-windowed sinc, with one row per position between two audio samples.
+ * Each row is scaled to a gain of 1.
+ */
 static void rfmodule_tx_filter_init(void){
     const f32 beta = 5.0f;
     ifor(p, RFMODULE_TX_PHASES){
@@ -286,7 +323,13 @@ static void rfmodule_tx_filter_init(void){
     }
 }
 
-/* One CFM code at a position between two audio samples. history[0] is the newest. */
+/**
+ * @brief Filter the audio history into one CFM code.
+ *
+ * @param tx        Transmit audio state. history[0] is the newest sample.
+ * @param position  Where the code falls between two audio samples, 0 to 1.
+ * @return          Code for CFM_TX_DATA_IN, -64 to 64.
+ */
 static i8 rfmodule_tx_code(const rfmodule_tx_audio *tx, f32 position){
     u32 phase = (u32)(position * (f32)RFMODULE_TX_PHASES);
     const f32 *taps = rfmodule_tx_taps[phase < RFMODULE_TX_PHASES ? phase : RFMODULE_TX_PHASES - 1u];
@@ -298,11 +341,20 @@ static i8 rfmodule_tx_code(const rfmodule_tx_audio *tx, f32 position){
     return (i8)cfm;
 }
 
+/**
+ * @brief Turn the GPIO2 transmit clock interrupt on or off for this core.
+ */
 static void rfmodule_tx_irq_enable(rfmodule_2m70cm_t *dev, bool8 on){
     gpio_set_irq_enabled(dev->config.pin_gpio2, GPIO_IRQ_EDGE_RISE, on);
 }
 
-/* Runs on the radio core, once per tick of the chip's transmit clock. */
+/**
+ * @brief Interrupt: hand the next CFM code to the chip.
+ *
+ * Runs on the radio core, once per tick of the chip's transmit clock. Counts
+ * a gap if no code is ready. Turns itself off if the clock is more than 5%
+ * off, and rfmodule_tx_push then writes to the chip directly.
+ */
 static void __not_in_flash_func(rfmodule_tx_irq)(void){
     rfmodule_2m70cm_t *dev = rfmodule_tx_dev;
     if(!dev || !(gpio_get_irq_event_mask(dev->config.pin_gpio2) & GPIO_IRQ_EDGE_RISE)) return;
@@ -331,7 +383,14 @@ static void __not_in_flash_func(rfmodule_tx_irq)(void){
     tx->ticks++;
 }
 
-/* Stops the interrupt, so nothing else uses the SPI bus. */
+/**
+ * @brief End transmit audio and free the SPI bus for other calls.
+ *
+ * Prints which clock was used and how many gaps there were. Does nothing if
+ * transmit audio is not running.
+ *
+ * @param dev  Module state.
+ */
 static void rfmodule_tx_stop(rfmodule_2m70cm_t *dev){
     if(rfmodule_tx_dev != dev) return;
     rfmodule_tx_irq_enable(dev, 0);
@@ -340,6 +399,15 @@ static void rfmodule_tx_stop(rfmodule_2m70cm_t *dev){
     dev->tx.clocked = 0;
 }
 
+/**
+ * @brief Start transmit audio. The chip must already be transmitting.
+ *
+ * Clears the filter and queues a little silence, then turns the interrupt on.
+ * Must run on the radio core, because the interrupt goes to the core that
+ * calls this. Until rfmodule_tx_stop, only the interrupt may use the SPI bus.
+ *
+ * @param dev  Module state.
+ */
 static void rfmodule_tx_start(rfmodule_2m70cm_t *dev){
     static bool8 handler_added;
     rfmodule_tx_audio *tx = &dev->tx;
@@ -363,7 +431,15 @@ static void rfmodule_tx_start(rfmodule_2m70cm_t *dev){
     rfmodule_tx_irq_enable(dev, 1);
 }
 
-/* Takes one audio sample. Never waits for the chip. */
+/**
+ * @brief Filter one audio sample and queue about four CFM codes from it.
+ *
+ * Never waits for the chip. If its clock stops or never starts for 5 ms,
+ * turns the interrupt off and writes one code per audio sample instead.
+ *
+ * @param dev     Module state, after rfmodule_tx_start.
+ * @param sample  Audio sample, where full scale is the peak deviation.
+ */
 static void rfmodule_tx_push(rfmodule_2m70cm_t *dev, i16 sample){
     rfmodule_tx_audio *tx = &dev->tx;
     for(u32 n = RFMODULE_TX_TAPS - 1u; n > 0; n--) tx->history[n] = tx->history[n - 1u];
@@ -395,6 +471,12 @@ static void rfmodule_tx_push(rfmodule_2m70cm_t *dev, i16 sample){
 }
 
 /* ---- receive clock ---- */
+/**
+ * @brief True if the receive clock has ticked since the last call.
+ *
+ * @param dev  Module state.
+ * @return     1 once per tick, 0 otherwise.
+ */
 static bool8 rfmodule_rx_edge(rfmodule_2m70cm_t *dev){
     u32 pin = dev->config.pin_gpio2;
     /* The raw latch. It holds an edge that came while the loop was busy. */
@@ -403,6 +485,11 @@ static bool8 rfmodule_rx_edge(rfmodule_2m70cm_t *dev){
     return 1;
 }
 
+/**
+ * @brief Start following the chip's receive clock. Call after entering receive.
+ *
+ * @param dev  Module state.
+ */
 static void rfmodule_rx_start(rfmodule_2m70cm_t *dev){
     dev->rx_clocked = 1;
     dev->rx_missed = 0;
@@ -412,8 +499,14 @@ static void rfmodule_rx_start(rfmodule_2m70cm_t *dev){
     gpio_acknowledge_irq(dev->config.pin_gpio2, GPIO_IRQ_EDGE_RISE);
 }
 
-/* Waits for the next receive sample, for one and a half sample times at most.
- * Goes back to the caller's timer when the clock stops or runs at the wrong rate. */
+/**
+ * @brief Wait for the next receive sample, 1.5 sample times at most.
+ *
+ * Clears rx_clocked if the clock stops or stays more than 5% off, so the
+ * caller's timer takes over until receive starts again.
+ *
+ * @param dev  Module state.
+ */
 static void rfmodule_rx_wait(rfmodule_2m70cm_t *dev){
     u32 rate = rfmodule_sample_rate_hz(dev);
     u32 limit_us = 1500000u / rate;
@@ -438,6 +531,12 @@ static void rfmodule_rx_wait(rfmodule_2m70cm_t *dev){
     }
 }
 
+/**
+ * @brief True if rfmodule_read_samples is following the chip's receive clock.
+ *
+ * @param self  Module state.
+ * @return      1 in receive with a good clock, 0 otherwise.
+ */
 static bool8 rfmodule_sample_clock(void *self){
     rfmodule_2m70cm_t *dev = self;
     return dev && dev->radio_state == RF_STATE_RX && dev->rx_clocked;
@@ -529,6 +628,16 @@ static rf_err rfmodule_configure(void *self, const rf_path_config *cfg){
     return RF_OK;
 }
 
+/**
+ * @brief Tune the chip, then go back to receiving or transmitting.
+ *
+ * Stops the transmit interrupt first, because it uses the same SPI bus.
+ *
+ * @param self  Module state.
+ * @param hz    Center frequency in Hz.
+ * @return      RF_OK, or RF_ERR_PARAM if the chip can't tune there, or if it
+ *              is transmitting and hz is outside the transmit bands.
+ */
 static rf_err rfmodule_set_frequency(void *self, u32 hz){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
@@ -645,11 +754,22 @@ static u32 rfmodule_rx_bandwidth_hz(void *self){
     return dev->radio.current_rx_chan_bw_hz;
 }
 
+/**
+ * @brief Set the bandwidth, for receive and transmit.
+ *
+ * While receiving, this reaches the chip through rfmodule_set_state, which
+ * calls rfmodule_apply_baseband to write the filter and deviation registers.
+ * Receive restarts briefly. In any other state the value is only stored.
+ * While transmitting, it is written when PTT is released.
+ *
+ * @param self  Module state.
+ * @param hz    Bandwidth in Hz, or 0 for the mode's own.
+ * @return      RF_OK, or RF_ERR_PARAM.
+ */
 static rf_err rfmodule_set_bandwidth(void *self, u32 hz){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
     dev->bandwidth_hz = hz;
-    /* Going back into receive programs the new width. A transmission does that itself when it ends. */
     if(dev->radio_state == RF_STATE_RX) return rfmodule_set_state(dev, RF_STATE_RX);
     return RF_OK;
 }

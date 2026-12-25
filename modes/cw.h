@@ -73,6 +73,17 @@ static void cw_set_ptt(void *v, bool8 keyed){
     st->open = 0; /* the last reading predates the switch. Wait for a fresh one. */
 }
 
+/**
+ * @brief Run CW for one block of samples.
+ *
+ * Transmit: sends silence, so the carrier stays unmodulated, and plays the
+ * sidetone. Receive: plays a tone while the signal is above the threshold.
+ * Monitor: plays the raw FM samples instead. The tone fades in and out so it
+ * does not click.
+ *
+ * @param v   CW state from cw_init.
+ * @param io  Samples, signal level and buttons in; audio and squelch out.
+ */
 static void cw_process(void *v, ht_mode_io *io){
     cw_state *st = v;
     if(!st || !io) return;
