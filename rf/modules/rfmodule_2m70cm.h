@@ -60,33 +60,27 @@ void rfmodule_2m70cm_bind(rf_module *module, rfmodule_2m70cm_t *dev);
 #include "hardware/i2c.h"
 #include "hardware/gpio.h"
 
-/* Limits of this module. drivers/cc1200.h still tunes everything the chip can. */
-
-/* US ham bands. */
+/* Transmit limits: US ham bands. */
 static const rf_band rfmodule_2m70cm_tx_bands[] = {
     { 144u * MHZ, 148u * MHZ },
     { 420u * MHZ, 450u * MHZ },
 };
 
-/* The two CC1200 synthesizer bands that hold 2M and 70CM. */
+/* Receive has no limit of its own. This lists what cc1200_set_frequency accepts. */
 static const rf_band rfmodule_2m70cm_rx_bands[] = {
-    { 136700u * KHZ, 160u * MHZ },
+    { 136700u * KHZ, 162u * MHZ },
+    { 162u * MHZ,    192u * MHZ },
+    { 205u * MHZ,    240u * MHZ },
+    { 273300u * KHZ, 320u * MHZ },
     { 410u * MHZ,    480u * MHZ },
+    { 820u * MHZ,    960u * MHZ },
 };
 
-static bool8 rfmodule_in_bands(const rf_band *bands, u32 count, u32 hz){
-    ifor(i, count){
-        if(hz >= bands[i].lo_hz && hz <= bands[i].hi_hz) return 1;
+static bool8 rfmodule_can_tx(u32 hz){
+    ifor(i, array_size(rfmodule_2m70cm_tx_bands)){
+        if(hz >= rfmodule_2m70cm_tx_bands[i].lo_hz && hz <= rfmodule_2m70cm_tx_bands[i].hi_hz) return 1;
     }
     return 0;
-}
-
-static bool8 rfmodule_can_tx(u32 hz){
-    return rfmodule_in_bands(rfmodule_2m70cm_tx_bands, array_size(rfmodule_2m70cm_tx_bands), hz);
-}
-
-static bool8 rfmodule_can_rx(u32 hz){
-    return rfmodule_in_bands(rfmodule_2m70cm_rx_bands, array_size(rfmodule_2m70cm_rx_bands), hz);
 }
 
 static void rfmodule_spi_transfer(void *ctx, const u8 *tx, u8 *rx, u32 n){
@@ -289,7 +283,7 @@ static rf_err rfmodule_configure(void *self, const rf_path_config *cfg){
 static rf_err rfmodule_set_frequency(void *self, u32 hz){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
-    if(dev->radio_state == RF_STATE_TX ? !rfmodule_can_tx(hz) : !rfmodule_can_rx(hz)) return RF_ERR_PARAM;
+    if(dev->radio_state == RF_STATE_TX && !rfmodule_can_tx(hz)) return RF_ERR_PARAM;
     if(!cc1200_set_frequency(&dev->radio, hz)) return RF_ERR_PARAM;
     if(rfmodule_baseband_path(dev->active_path) && dev->radio_state == RF_STATE_RX){
         rfmodule_reassert_baseband(dev);
