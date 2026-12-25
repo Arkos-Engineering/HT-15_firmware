@@ -854,7 +854,7 @@ void ht15_run_realtime_core(void){
                 i16 rf_in = 0;
                 i32 spk = 0;
                 ht_mode_io io = {0};
-                /* Free-run at symbol rate; CLKEN_CFM on GPIO2 (IOCFG2=29) for later sync. */
+                /* Waits for the radio's sample clock when it has one. */
                 rf_read_samples(&rf_in, 1);
                 io.rf_in = &rf_in;
                 io.speaker = &spk;
@@ -869,16 +869,21 @@ void ht15_run_realtime_core(void){
                 if(io.emit_audio) audio_play_sample(spk);
                 if(++rx_cfm_log_div >= (u32)(realtime_loop_rate_hz * 5u)){
                     rx_cfm_log_div = 0;
-                    printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s\n",
+                    printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s clock=%s\n",
                         (int)rf_rssi_dbm, (unsigned)rf_cs, (unsigned)rx_squelch_open,
                         (int)rx_cfm_last, (unsigned long)rf_rx_bandwidth_hz(),
-                        ht_rf_mode ? ht_rf_mode->name : "?");
+                        ht_rf_mode ? ht_rf_mode->name : "?",
+                        rf_sample_clock() ? "radio" : "timer");
                 }
             }
         }
         realtime_cycle_count += 1;
         current_time_us = time_us_64();
-        sleep_us(loop_target_end_us>current_time_us ? loop_target_end_us-current_time_us : 0);
+        if(!rf_keyed && rf_sample_clock()){
+            loop_target_end_us = current_time_us; /* the radio's clock already set the pace */
+        } else {
+            sleep_us(loop_target_end_us>current_time_us ? loop_target_end_us-current_time_us : 0);
+        }
         loop_target_end_us += loop_time_target_us;
     }
 }

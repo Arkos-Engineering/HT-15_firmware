@@ -383,6 +383,12 @@ static void audio_play_sample(i32 sample){
     sample = audio_toolkit_lowpass_filter_i32(&audio_data.output_deemphasis, sample, 2122, AUDIO_SAMPLE_RATE);
     sample = audio_toolkit_lowpass_filter_i32(&audio_data.output_lowpass, sample, 3400, AUDIO_SAMPLE_RATE);
     sample = audio_toolkit_autogain_i32(&audio_data.output_level, sample, -9.0f, -12.0f, 12.0f, 0.01f, 0.2f, AUDIO_SAMPLE_RATE);
+    /* The radio's sample clock and the codec's drift apart. When the codec is about to run dry, play this
+     * sample twice. Otherwise the codec plays a zero, which clicks. */
+    if(pio_sm_is_tx_fifo_empty(I2S_CODEC_PIO, I2S_CODEC_SM)){
+        ht15_i2s_codec_io_put_one_sample_raw_blocking(sample); //L
+        ht15_i2s_codec_io_put_one_sample_raw_blocking(sample); //R
+    }
     ht15_i2s_codec_io_put_one_sample_raw_blocking(sample); //L
     ht15_i2s_codec_io_put_one_sample_raw_blocking(sample); //R
 }

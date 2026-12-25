@@ -23,6 +23,8 @@ rf_err rf_set_state(rf_state state);
 rf_err rf_read_rssi(rf_rssi *out);
 u32 rf_read_samples(i16 *out, u32 max_count);
 u32 rf_write_samples(const i16 *in, u32 count);
+/* 1 = rf_read_samples waits for the radio's sample clock, so the caller should not time the loop itself. */
+bool8 rf_sample_clock(void);
 
 /* Sets the transmit and receive bandwidth in Hz. Takes any value and gets as close as the module can.
  * The receive filter goes to the next step up, never down. FM voice sets the transmit width with the deviation.
@@ -114,6 +116,11 @@ u32 rf_read_samples(i16 *out, u32 max_count){
 u32 rf_write_samples(const i16 *in, u32 count){
     if(!rf_active.ops || !rf_active.ops->write_samples) return 0;
     return rf_active.ops->write_samples(rf_active.self, in, count);
+}
+
+bool8 rf_sample_clock(void){
+    if(!rf_active.ops || !rf_active.ops->sample_clock) return 0;
+    return rf_active.ops->sample_clock(rf_active.self);
 }
 
 u32 rf_rx_bandwidth_hz(void){

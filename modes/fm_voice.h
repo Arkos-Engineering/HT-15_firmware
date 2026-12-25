@@ -62,7 +62,7 @@ static void fm_voice_set_ptt(void *v, bool8 keyed){
 }
 
 /* Same gains as the old realtime loop.
- * TX: full-scale PCM -> CFM code ±63 (one code short of the ±64 quantizer).
+ * TX: full-scale PCM -> 63/64 of full deviation. The module filters it, then rounds to CFM codes.
  * RX: CFM code ±48 -> full-scale audio before the half-scale play. */
 static void fm_voice_process(void *v, ht_mode_io *io){
     fm_voice_state *st = v;
@@ -92,10 +92,7 @@ static void fm_voice_process(void *v, ht_mode_io *io){
     for(u32 i = 0; i < io->count; i++){
         if(io->ptt){
             i32 pcm = io->mic ? io->mic[i] : 0;
-            i32 cfm = (i32)lround(((f64)pcm * 63.0) / (f64)INT32_MAX);
-            if(cfm > 63) cfm = 63;
-            if(cfm < -64) cfm = -64;
-            if(io->rf_out) io->rf_out[i] = (i16)(cfm * RF_FM_COUNT_STEP);
+            if(io->rf_out) io->rf_out[i] = (i16)lround(((f64)pcm * 63.0 * RF_FM_COUNT_STEP) / (f64)INT32_MAX);
         } else if(st->open && io->speaker && io->rf_in){
             i32 cfm = (i32)io->rf_in[i] / RF_FM_COUNT_STEP;
             f32 x = (f32)cfm / 48.0f;

@@ -103,6 +103,7 @@ typedef struct rf_module_ops {
     rf_err (*read_rssi)(void *self, rf_rssi *out);
     u32 (*read_samples)(void *self, i16 *out, u32 max_count);
     u32 (*write_samples)(void *self, const i16 *in, u32 count);
+    bool8 (*sample_clock)(void *self); /* 1 = read_samples waits for the radio's own sample clock */
     u32 (*rx_bandwidth_hz)(void *self);
     rf_err (*set_bandwidth)(void *self, u32 hz);
     u32 (*bandwidth_hz)(void *self);
