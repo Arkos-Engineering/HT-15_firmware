@@ -60,10 +60,26 @@ void rfmodule_2m70cm_bind(rf_module *module, rfmodule_2m70cm_t *dev);
 #include "hardware/i2c.h"
 #include "hardware/gpio.h"
 
-/* Transmit limits: US ham bands. */
+/* Transmit limits, checked against the center frequency. */
 static const rf_band rfmodule_2m70cm_tx_bands[] = {
+    /* US ham bands */
     { 144u * MHZ, 148u * MHZ },
     { 420u * MHZ, 450u * MHZ },
+    /* US business channels, 47 CFR 90.35. MURS is inside the first and fourth. */
+    { 150815000u, 151985000u },
+    { 152262500u, 152480000u },
+    { 152862500u, 153732500u },
+    { 154456250u, 154640000u },
+    { 157470000u, 157740000u },
+    { 158122500u, 158460000u },
+    { 159480000u, 160000000u }, /* the rule goes to 161.610, but the CC1200 has a gap from 160 to 164 MHz */
+    { 173203750u, 173396250u },
+    { 451006250u, 453018750u },
+    { 456006250u, 458018750u },
+    { 460650000u, 462537500u }, /* GMRS and FRS sit between this one and the next */
+    { 462737500u, 465000000u },
+    { 465650000u, 467537500u }, /* and here again */
+    { 467737500u, 470000000u },
 };
 
 /* Receive has no limit of its own. This lists what cc1200_set_frequency accepts. */
