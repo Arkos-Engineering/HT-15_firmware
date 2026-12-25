@@ -56,8 +56,11 @@ HT15_EXPORT bool8 ht15_run(void);
 
 #include "pico_tlv320aic3100.h"
 
+#define HT15_RF_IMPLEMENTATION
 #define RFMODULE_2M70CM_IMPLEMENTATION
 #include "rf/modules/rfmodule_2m70cm.h"
+
+#define HT15_MODE_REGISTRY_IMPLEMENTATION
 #include "modes/registry.h"
 
 #define PICO_MX25L25645_IMPLEMENTATION
@@ -220,7 +223,7 @@ static bool8 rf_cmd_take(rf_cmd *out){
 static bool8 ht_rf_use_mode(u8 index){
     const ht_mode *mode;
     rf_path_config cfg = {0};
-    if(index >= HT_MODE_COUNT) return 0;
+    if(index >= ht_mode_count) return 0;
     mode = ht_modes[index];
     if(!mode || mode->abi_version != HT_MODE_ABI_VERSION) return 0;
     if(mode->state_size > HT_RF_MODE_MEM){

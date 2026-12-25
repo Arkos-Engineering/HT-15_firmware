@@ -1,8 +1,8 @@
+/* Define HT15_MODE_FM_VOICE_IMPLEMENTATION before including this in one source file. */
 #if !defined(HT15_MODE_FM_VOICE_H)
 #define HT15_MODE_FM_VOICE_H
 
 #include "modes/mode.h"
-#include <math.h>
 
 #if defined(__cplusplus)
 extern "C" {
@@ -12,6 +12,24 @@ typedef struct {
     i16 open_dbm;  /* default -85 */
     i16 close_dbm; /* default -87 */
 } fm_voice_settings;
+
+extern const ht_mode ht_mode_fm_voice;
+
+#if defined(__cplusplus)
+}
+#endif
+
+#endif /* HT15_MODE_FM_VOICE_H */
+
+#if defined(HT15_MODE_FM_VOICE_IMPLEMENTATION)
+#if !defined(HT15_MODE_FM_VOICE_IMPLEMENTATION_ONCE)
+#define HT15_MODE_FM_VOICE_IMPLEMENTATION_ONCE
+
+#include <math.h>
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
 
 typedef struct {
     i16 open_dbm;
@@ -87,7 +105,7 @@ static void fm_voice_process(void *v, ht_mode_io *io){
     }
 }
 
-static const ht_mode ht_mode_fm_voice = {
+const ht_mode ht_mode_fm_voice = {
     .abi_version = HT_MODE_ABI_VERSION,
     .name = "FM",
     .state_size = sizeof(fm_voice_state),
@@ -100,4 +118,5 @@ static const ht_mode ht_mode_fm_voice = {
 }
 #endif
 
-#endif /* HT15_MODE_FM_VOICE_H */
+#endif /* HT15_MODE_FM_VOICE_IMPLEMENTATION_ONCE */
+#endif /* HT15_MODE_FM_VOICE_IMPLEMENTATION */

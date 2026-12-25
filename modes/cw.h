@@ -1,8 +1,8 @@
+/* Define HT15_MODE_CW_IMPLEMENTATION before including this in one source file. */
 #if !defined(HT15_MODE_CW_H)
 #define HT15_MODE_CW_H
 
 #include "modes/mode.h"
-#include <math.h>
 
 #if defined(__cplusplus)
 extern "C" {
@@ -21,6 +21,24 @@ typedef struct {
     i16 open_dbm;    /* default -85 */
     i16 close_dbm;   /* default -87 */
 } cw_settings;
+
+extern const ht_mode ht_mode_cw;
+
+#if defined(__cplusplus)
+}
+#endif
+
+#endif /* HT15_MODE_CW_H */
+
+#if defined(HT15_MODE_CW_IMPLEMENTATION)
+#if !defined(HT15_MODE_CW_IMPLEMENTATION_ONCE)
+#define HT15_MODE_CW_IMPLEMENTATION_ONCE
+
+#include <math.h>
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
 
 typedef struct {
     u16 sidetone_hz;
@@ -93,7 +111,7 @@ static void cw_process(void *v, ht_mode_io *io){
     }
 }
 
-static const ht_mode ht_mode_cw = {
+const ht_mode ht_mode_cw = {
     .abi_version = HT_MODE_ABI_VERSION,
     .name = "CW",
     .state_size = sizeof(cw_state),
@@ -106,4 +124,5 @@ static const ht_mode ht_mode_cw = {
 }
 #endif
 
-#endif /* HT15_MODE_CW_H */
+#endif /* HT15_MODE_CW_IMPLEMENTATION_ONCE */
+#endif /* HT15_MODE_CW_IMPLEMENTATION */
