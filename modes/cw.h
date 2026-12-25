@@ -62,6 +62,7 @@ static bool8 cw_init(void *v, const void *settings, rf_path_config *out_rf){
     out_rf->path = RF_PATH_CARRIER;
     out_rf->sample_rate_hz = AUDIO_SAMPLE_RATE;
     out_rf->deviation_hz = 5000;
+    out_rf->bandwidth_hz = 20000;
     return 1;
 }
 

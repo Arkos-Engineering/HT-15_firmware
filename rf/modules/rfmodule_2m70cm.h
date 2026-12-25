@@ -22,7 +22,7 @@ typedef struct {
     rf_path active_path;
     rf_state radio_state;
     f32 tx_dbm;
-    u32 bandwidth_hz; /* 0 = follow the deviation the mode asked for */
+    u32 bandwidth_hz; /* 0 = use the one the mode asked for */
     bool8 announced;
 } rfmodule_2m70cm_t;
 
@@ -111,20 +111,25 @@ static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
     cc1200_set_output_level(&dev->radio, corrected_dbm - amp_gain_db);
 }
 
-/* FM width is 2 x (peak deviation + highest audio frequency). The CC1200 has no transmit filter, so the deviation sets
- * the transmitted width, and cc1200_set_bw fits the receive filter to the same width.
- * The audio is taken as 3.5 kHz wide, the same as in cc1200_set_bw. */
-#define RFMODULE_AUDIO_HZ 3500u
-/* The smallest and largest deviation the CC1200 can be set to with its 40 MHz crystal. */
-#define RFMODULE_DEVIATION_MIN_HZ 20u
-#define RFMODULE_DEVIATION_MAX_HZ 623779u
+#define RFMODULE_BANDWIDTH_DEFAULT_HZ 25000u
+#define RFMODULE_BANDWIDTH_MAX_HZ 1666667u /* widest receive filter. The narrowest is 9470 Hz. */
+#define RFMODULE_DEVIATION_MIN_HZ 20u      /* one step. 0 would send no modulation. */
 
-static u32 rfmodule_deviation_hz(const rfmodule_2m70cm_t *dev){
-    if(dev->bandwidth_hz){
-        u32 half = dev->bandwidth_hz / 2u;
-        if(half < RFMODULE_AUDIO_HZ + RFMODULE_DEVIATION_MIN_HZ) return RFMODULE_DEVIATION_MIN_HZ;
-        if(half > RFMODULE_AUDIO_HZ + RFMODULE_DEVIATION_MAX_HZ) return RFMODULE_DEVIATION_MAX_HZ;
-        return half - RFMODULE_AUDIO_HZ;
+static u32 rfmodule_bandwidth_hz(void *self){
+    rfmodule_2m70cm_t *dev = self;
+    u32 hz;
+    if(!dev) return 0;
+    hz = dev->bandwidth_hz ? dev->bandwidth_hz : dev->path_cfg.bandwidth_hz;
+    if(!hz) hz = RFMODULE_BANDWIDTH_DEFAULT_HZ;
+    return hz > RFMODULE_BANDWIDTH_MAX_HZ ? RFMODULE_BANDWIDTH_MAX_HZ : hz;
+}
+
+static u32 rfmodule_deviation_hz(rfmodule_2m70cm_t *dev){
+    if(dev->path_cfg.fm_audio_hz){
+        /* An FM signal is 2 x (peak deviation + highest audio frequency) wide. */
+        u32 half = rfmodule_bandwidth_hz(dev) / 2u;
+        u32 min_half = dev->path_cfg.fm_audio_hz + RFMODULE_DEVIATION_MIN_HZ;
+        return half < min_half ? RFMODULE_DEVIATION_MIN_HZ : half - dev->path_cfg.fm_audio_hz;
     }
     return dev->path_cfg.deviation_hz ? dev->path_cfg.deviation_hz : 5u * KHZ;
 }
@@ -185,6 +190,8 @@ static void rfmodule_apply_baseband(rfmodule_2m70cm_t *dev){
     cc1200_set_upsampler(radio, 64);
     /* set_bw halves this when fm_channel_bw is set, so pass twice the peak deviation. */
     cc1200_set_bw(radio, rfmodule_deviation_hz(dev) * 2u);
+    /* set_bw also picks a receive filter from the deviation. This is the one that counts. */
+    cc1200_set_rx_chan_bw(radio, rfmodule_bandwidth_hz(dev));
 }
 
 /* set_bw / set_frequency disturb the CFM bits. Put them back. Does not touch the upsampler. */
@@ -276,8 +283,6 @@ static const rf_caps *rfmodule_get_caps(void *self){
         .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
         .tx_dbm_min = 25.0f,
         .tx_dbm_max = 30.0f,
-        .bandwidth_min_hz = 2u * (RFMODULE_DEVIATION_MIN_HZ + RFMODULE_AUDIO_HZ),
-        .bandwidth_max_hz = 2u * (RFMODULE_DEVIATION_MAX_HZ + RFMODULE_AUDIO_HZ),
     };
     return &caps;
 }
@@ -410,12 +415,6 @@ static rf_err rfmodule_set_bandwidth(void *self, u32 hz){
     /* Going back into receive programs the new width. A transmission does that itself when it ends. */
     if(dev->radio_state == RF_STATE_RX) return rfmodule_set_state(dev, RF_STATE_RX);
     return RF_OK;
-}
-
-static u32 rfmodule_bandwidth_hz(void *self){
-    rfmodule_2m70cm_t *dev = self;
-    if(!dev) return 0;
-    return 2u * (rfmodule_deviation_hz(dev) + RFMODULE_AUDIO_HZ);
 }
 
 static const rf_module_ops rfmodule_2m70cm_ops = {

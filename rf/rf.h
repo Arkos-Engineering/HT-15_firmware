@@ -24,13 +24,13 @@ rf_err rf_read_rssi(rf_rssi *out);
 u32 rf_read_samples(i16 *out, u32 max_count);
 u32 rf_write_samples(const i16 *in, u32 count);
 
-/* Sets how wide a signal the radio transmits and receives, in Hz. Takes any value and gets as close as the module can.
- * The receive filter is never narrower than the signal. rf_bandwidth_hz returns the width after the module's limits.
+/* Sets the transmit and receive bandwidth in Hz. Takes any value and gets as close as the module can.
+ * The receive filter goes to the next step up, never down. FM voice sets the transmit width with the deviation.
  * Applies right away while receiving, or at the end of a transmission. It stays set when the mode changes.
- * 0 goes back to the mode's own width. A carrier such as CW only uses the receive half. */
+ * 0 goes back to the mode's own bandwidth. */
 rf_err rf_set_bandwidth(u32 hz);
 u32 rf_bandwidth_hz(void);
-/* The receive filter only has certain steps. This is the one in use. */
+/* The receive filter step in use. */
 u32 rf_rx_bandwidth_hz(void);
 
 #if defined(__cplusplus)

@@ -602,7 +602,8 @@ u32 cc1200_set_rx_chan_bw(cc1200_t *dev, u32 bandwidth_hz){
     f32 best_err = 1e30f;
 
     for(u8 i = 0; i < 3; i++){
-        f32 exact_bb = (f32)F_XOSC / (2.0f * (f32)bandwidth_hz * (f32)adc_decs[i]);
+        /* Rounded down, so the filter is never narrower than asked. The 1 Hz is for steps that are not a whole number of Hz. */
+        f32 exact_bb = (f32)F_XOSC / (2.0f * (f32)(bandwidth_hz - 1u) * (f32)adc_decs[i]);
         if(exact_bb < (f32)min_bb) exact_bb = (f32)min_bb;
         if(exact_bb > (f32)max_bb[i]) exact_bb = (f32)max_bb[i];
         u8 bb = (u8)exact_bb;
@@ -611,7 +612,7 @@ u32 cc1200_set_rx_chan_bw(cc1200_t *dev, u32 bandwidth_hz){
 
         f32 actual = _cc1200_rx_filter_bw_hz(adc_decs[i], bb);
         f32 err = actual - (f32)bandwidth_hz;
-        if(err < 0.0f) continue; /* never narrower than asked. If nothing fits, the widest is used. */
+        if(err < -1.0f) continue; /* too narrow. If nothing fits, the widest is used. */
 
         /* Prefer higher ADC decimation on ties (iterate 12→24→48, keep last best). */
         if(err <= best_err){
@@ -814,9 +815,12 @@ u32 cc1200_set_bw(cc1200_t *dev, u32 bandwidth_hz){
     u32 rssi_filter_bw;
     u32 reported_bw;
     if(dev->fm_channel_bw){
-        /* Audio to ~3.5 kHz. */
+        /* Audio to ~3.5 kHz + margin; floor ~20 kHz so ±5 kHz NBFM isn't IF-clipped. */
         u32 carson_bw = 2u * (actual_dev_hz + 3500u);
         rssi_filter_bw = carson_bw;
+        if(rssi_filter_bw < 20000u){
+            rssi_filter_bw = 20000u;
+        }
         if(fm_channel_bw_request > rssi_filter_bw){
             rssi_filter_bw = fm_channel_bw_request;
         }

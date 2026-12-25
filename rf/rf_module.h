@@ -53,14 +53,15 @@ typedef struct {
     u32 max_sample_rate_hz;
     f32 tx_dbm_min;
     f32 tx_dbm_max;
-    u32 bandwidth_min_hz;
-    u32 bandwidth_max_hz;
 } rf_caps;
 
 typedef struct {
     rf_path path;
     u32 sample_rate_hz;
     u32 deviation_hz;    /* peak Hz that full-scale i16 represents. 0 = module default */
+    u32 bandwidth_hz;    /* used until rf_set_bandwidth picks another. 0 = module default */
+    u32 fm_audio_hz;     /* FM: highest audio frequency. The deviation is then bandwidth / 2 - this, and deviation_hz is not used.
+                          * 0 = bandwidth leaves the deviation alone and only sets what the chip has a control for */
 } rf_path_config;
 
 typedef struct {
