@@ -1,5 +1,11 @@
-/* 2m/70cm module: CC1200 plus the board PA, reset line, and FM/CW register profile.
- * Implements rf_module.h. Only rf.h includes this. */
+/* 2M/70CM module: a CC1200 radio chip, a power amp and an antenna switch.
+ * Implements rf_module.h. Only rf.h includes this.
+ *
+ * What is where:
+ *   Settings         everything worth tuning: bands, power, bandwidth, receive gain, audio, timing
+ *   Types            the module's state
+ *   Implementation   chip access, power, path setup, transmit audio, receive clock,
+ *                    then the functions rf_module.h asks for, and the table that lists them */
 
 #if !defined(RFMODULE_2M70CM_H)
 #define RFMODULE_2M70CM_H
@@ -15,8 +21,158 @@
 extern "C" {
 #endif
 
-#define RFMODULE_TX_TAPS 24u  /* filter length, in audio samples */
-#define RFMODULE_TX_RING 64u  /* CFM codes waiting for the chip. A power of two. */
+/* ======== Settings ======== */
+
+/* ---- Bands, in Hz ---- */
+
+/* Where transmitting is allowed. Checked against the center frequency. */
+static const rf_band rfmodule_2m70cm_tx_bands[] = {
+    /* US ham bands */
+    { 144u * MHZ, 148u * MHZ },
+    { 420u * MHZ, 450u * MHZ },
+    /* US business channels, 47 CFR 90.35. MURS is inside the first and fourth. */
+    { 150815000u, 151985000u },
+    { 152262500u, 152480000u },
+    { 152862500u, 153732500u },
+    { 154456250u, 154640000u },
+    { 157470000u, 157740000u },
+    { 158122500u, 158460000u },
+    { 159480000u, 160000000u }, /* the rule goes to 161.610, but the CC1200 has a gap from 160 to 164 MHz */
+    { 173203750u, 173396250u },
+    { 451006250u, 453018750u },
+    { 456006250u, 458018750u },
+    { 460650000u, 462537500u }, /* GMRS and FRS sit between this one and the next */
+    { 462737500u, 465000000u },
+    { 465650000u, 467537500u }, /* and here again */
+    { 467737500u, 470000000u },
+};
+
+/* Where the chip can receive. There is no other limit. This lists what cc1200_set_frequency accepts. */
+static const rf_band rfmodule_2m70cm_rx_bands[] = {
+    { 136700u * KHZ, 162u * MHZ },
+    { 162u * MHZ,    192u * MHZ },
+    { 205u * MHZ,    240u * MHZ },
+    { 273300u * KHZ, 320u * MHZ },
+    { 410u * MHZ,    480u * MHZ },
+    { 820u * MHZ,    960u * MHZ },
+};
+
+/* ---- Transmit power ---- */
+
+#define RFMODULE_TX_DBM_DEFAULT 25.0f /* dBm at the antenna, until rfmodule_set_tx_power is called */
+#define RFMODULE_DRIVE_MAX_DBM 14.0f  /* dBm, highest setting cc1200_set_output_level takes */
+#define RFMODULE_DRIVE_MIN_DBM -16.0f /* dBm, lowest */
+
+/* Power meter readings into a dummy load. To add one, transmit and copy "drive" from the serial log and the watts from the meter. */
+static const rf_power_reading rfmodule_2m_readings[] = {
+    /* frequency   drive    meter */
+    { 144u * MHZ, 10.0f, 0.11f },
+    { 148u * MHZ, 10.0f, 0.15f },
+};
+static const rf_power_reading rfmodule_70cm_readings[] = {
+    { 439u * MHZ, -1.0f, 0.42f },
+    { 439u * MHZ,  5.0f, 1.26f },
+};
+
+/* Each table covers a ham band and the MURS and business channels near it. Those have no readings yet:
+ * 150 to 174 MHz uses the 148 MHz gain, and all of 420 to 470 MHz uses the 439 MHz gain.
+ * 31 dBm is the most that has been measured on 70CM. On 2M the chip runs out of drive well before 30. */
+static const rf_power_table rfmodule_2m70cm_tx_power[] = {
+    { .band = { 144u * MHZ, 174u * MHZ }, .min_dbm = 25.0f, .max_dbm = 30.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
+      .readings = rfmodule_2m_readings, .reading_count = (u8)array_size(rfmodule_2m_readings) },
+    { .band = { 420u * MHZ, 470u * MHZ }, .min_dbm = 25.0f, .max_dbm = 31.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
+      .readings = rfmodule_70cm_readings, .reading_count = (u8)array_size(rfmodule_70cm_readings) },
+};
+
+/* ---- Bandwidth, used when the mode does not ask for one ---- */
+
+#define RFMODULE_BANDWIDTH_DEFAULT_HZ 25000u
+#define RFMODULE_DEVIATION_DEFAULT_HZ 5000u /* peak FM deviation */
+#define RFMODULE_BANDWIDTH_MAX_HZ 1666667u  /* widest receive filter. The narrowest is 9470 Hz. */
+#define RFMODULE_DEVIATION_MIN_HZ 20u       /* one step. 0 would send no modulation. */
+
+/* ---- Chip registers for the FM and CW path ---- */
+
+/* Written in this order each time a path is set up. Bit meanings are in the CC1200 user guide (SWRU346).
+ * The chip then passes frequency samples straight through: no packets, no sync word, no data decoding. */
+typedef struct {
+    u16 address;
+    u8 value;
+} rfmodule_register;
+
+static const rfmodule_register rfmodule_path_registers[] = {
+    /* Samples instead of packets */
+    { CC1200_REG_MDMCFG0,         0x41 }, /* transparent mode on */
+    { CC1200_REG_MDMCFG1,         0x00 }, /* FIFOs off */
+    { CC1200_REG_PKT_CFG2,        0x03 }, /* transparent serial format */
+    { CC1200_REG_PKT_CFG1,        0x00 }, /* no error correction, whitening or CRC */
+    { CC1200_REG_PKT_CFG0,        0x40 }, /* endless packet */
+    { CC1200_REG_SYNC_CFG1,       0x00 }, /* no sync word */
+    { CC1200_REG_SYNC_CFG0,       0x00 },
+    { CC1200_REG_PREAMBLE_CFG1,   0x00 }, /* no preamble */
+    { CC1200_REG_PREAMBLE_CFG0,   0x0A }, /* preamble detection off */
+    /* Receiver front end */
+    { CC1200_REG_IF_MIX_CFG,      0x1C }, /* intermediate frequency: 40 MHz / (filter decimation x 8) */
+    { CC1200_REG_DCFILT_CFG,      0x5D }, /* DC offset set by hand, not tracked */
+    { CC1200_REG_IQIC,            0xCB }, /* image rejection on */
+    /* Receive gain (AGC) */
+    { CC1200_REG_AGC_REF,         0x20 }, /* target level after the channel filter, dB */
+    { CC1200_REG_AGC_GAIN_ADJUST, 0x00 }, /* RSSI offset. 0, because the driver adds its own. */
+    { CC1200_REG_AGC_CS_THR,      0x0A }, /* carrier sense threshold, dB */
+    { CC1200_REG_AGC_CFG3,        0x83 }, /* never freeze the gain. Low 5 bits: AGC_MIN_GAIN, 0 to 17. */
+    { CC1200_REG_AGC_CFG2,        0x0C }, /* best linearity. Low 5 bits: AGC_MAX_GAIN, 0 to 17. */
+    { CC1200_REG_AGC_CFG1,        0x51 }, /* average over 32 samples */
+    { CC1200_REG_AGC_CFG0,        0x87 }, /* 7 dB hysteresis, up to 60 dB per change */
+    /* Not used on this path */
+    { CC1200_REG_FIFO_CFG,        0x00 },
+    { CC1200_REG_FREQOFF_CFG,     0x00 }, /* no frequency offset correction */
+    { CC1200_REG_TOC_CFG,         0x00 }, /* no symbol timing correction */
+    { CC1200_REG_RFEND_CFG1,      0x3F }, /* stay in receive, no timeout */
+    { CC1200_REG_RFEND_CFG0,      0x00 }, /* go idle after transmit */
+};
+
+/* Written again after tuning in receive, with the values above. */
+static const u16 rfmodule_retune_registers[] = {
+    CC1200_REG_PKT_CFG2, CC1200_REG_IF_MIX_CFG, CC1200_REG_DCFILT_CFG, CC1200_REG_IQIC,
+    CC1200_REG_FREQOFF_CFG, CC1200_REG_TOC_CFG, CC1200_REG_AGC_CS_THR,
+};
+
+/* ---- Transmit audio ---- */
+
+#define RFMODULE_TX_OVERSAMPLE 4u      /* CFM codes sent per audio sample */
+#define RFMODULE_TX_CUTOFF 0.4625f     /* of the audio sample rate: 3.7 kHz at 8 kHz. Flat to 3 kHz, -2 dB at 3.5 kHz, -58 dB from 4.5 kHz. */
+#define RFMODULE_TX_TAPS 24u           /* filter length, in audio samples */
+#define RFMODULE_TX_PHASES 64u         /* filter positions between two audio samples */
+#define RFMODULE_TX_KAISER_BETA 5.0f   /* filter window. Higher rejects more but is less sharp. */
+#define RFMODULE_TX_RING 64u           /* most CFM codes waiting for the chip. A power of two. */
+#define RFMODULE_TX_RING_TARGET 12u    /* codes to keep waiting. More adds delay, fewer risks gaps. */
+#define RFMODULE_TX_RATE_TRIM 0.0002f  /* rate change per code away from the target */
+
+/* ---- Timing ---- */
+
+#define RFMODULE_RESET_MS 10u            /* chip reset pulse, and the wait after it */
+#define RFMODULE_CLOCK_ERROR_PERCENT 5u  /* the chip's sample clock is not used if it is off by more than this */
+#define RFMODULE_TX_CLOCK_WAIT_MS 5u     /* give up on the transmit clock after this long without a tick */
+#define RFMODULE_TX_WINDOW 64u           /* ticks per check of the transmit clock. A power of two. */
+#define RFMODULE_RX_WINDOW 256u          /* ticks per check of the receive clock. A power of two. */
+#define RFMODULE_RX_MISSED_MAX 16u       /* give up on the receive clock after this many missed ticks in a row */
+#define RFMODULE_RX_BAD_WINDOWS_MAX 3u   /* or after this many bad checks in a row */
+
+/* ======== What the module can do ======== */
+
+static const rf_caps rfmodule_2m70cm_caps = {
+    .name = "2M70CM",
+    .paths = RF_PATH_FM_BASEBAND | RF_PATH_CARRIER,
+    .tx_bands = rfmodule_2m70cm_tx_bands,
+    .tx_band_count = (u8)array_size(rfmodule_2m70cm_tx_bands),
+    .rx_bands = rfmodule_2m70cm_rx_bands,
+    .rx_band_count = (u8)array_size(rfmodule_2m70cm_rx_bands),
+    .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
+    .tx_power = rfmodule_2m70cm_tx_power,
+    .tx_power_count = (u8)array_size(rfmodule_2m70cm_tx_power),
+};
+
+/* ======== Types ======== */
 
 /* Transmit audio on its way to the chip. The interrupt owns r, ticks, gaps and window_us. */
 typedef struct {
@@ -50,11 +206,19 @@ typedef struct {
     u32 rx_window_us;
 } rfmodule_2m70cm_t;
 
+/**
+ * @brief Connect the module's functions and state to rf.h. Call it before init.
+ *
+ * @param module  Out: the function table and state to use.
+ * @param dev     Module state. It has to stay in memory.
+ */
 void rfmodule_2m70cm_bind(rf_module *module, rfmodule_2m70cm_t *dev);
 
 #if defined(__cplusplus)
 }
 #endif
+
+/* ======== Implementation ======== */
 
 #if defined(RFMODULE_2M70CM_IMPLEMENTATION)
 #include <stdio.h>
@@ -65,75 +229,12 @@ void rfmodule_2m70cm_bind(rf_module *module, rfmodule_2m70cm_t *dev);
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
 
-/* Transmit limits, checked against the center frequency. */
-static const rf_band rfmodule_2m70cm_tx_bands[] = {
-    /* US ham bands */
-    { 144u * MHZ, 148u * MHZ },
-    { 420u * MHZ, 450u * MHZ },
-    /* US business channels, 47 CFR 90.35. MURS is inside the first and fourth. */
-    { 150815000u, 151985000u },
-    { 152262500u, 152480000u },
-    { 152862500u, 153732500u },
-    { 154456250u, 154640000u },
-    { 157470000u, 157740000u },
-    { 158122500u, 158460000u },
-    { 159480000u, 160000000u }, /* the rule goes to 161.610, but the CC1200 has a gap from 160 to 164 MHz */
-    { 173203750u, 173396250u },
-    { 451006250u, 453018750u },
-    { 456006250u, 458018750u },
-    { 460650000u, 462537500u }, /* GMRS and FRS sit between this one and the next */
-    { 462737500u, 465000000u },
-    { 465650000u, 467537500u }, /* and here again */
-    { 467737500u, 470000000u },
-};
+#define RFMODULE_CFM_DATA_EN 0x01u        /* MDMCFG2: samples go through the CFM registers */
+#define RFMODULE_BURST_ADDR_INCR_EN 0x01u /* EXT_CTRL */
+#define RFMODULE_GPIO2_RX_TICK 29u        /* IOCFG2: ticks when there is a new receive sample */
+#define RFMODULE_GPIO2_TX_TICK 30u        /* IOCFG2: ticks when the chip takes a transmit sample */
 
-#define RFMODULE_DRIVE_MAX_DBM 14.0f /* highest setting cc1200_set_output_level takes */
-
-/* Power meter readings into a dummy load. To add one, transmit and copy "drive" from the serial log and the watts from the meter. */
-static const rf_power_reading rfmodule_2m_readings[] = {
-    /* frequency   drive    meter */
-    { 144u * MHZ, 10.0f, 0.11f },
-    { 148u * MHZ, 10.0f, 0.15f },
-};
-static const rf_power_reading rfmodule_70cm_readings[] = {
-    { 439u * MHZ, -1.0f, 0.42f },
-    { 439u * MHZ,  5.0f, 1.26f },
-};
-
-/* Each table covers a ham band and the MURS and business channels near it. Those have no readings yet:
- * 150 to 174 MHz uses the 148 MHz gain, and all of 420 to 470 MHz uses the 439 MHz gain.
- * 31 dBm is the most that has been measured on 70CM. On 2M the chip runs out of drive well before 30. */
-static const rf_power_table rfmodule_2m70cm_tx_power[] = {
-    { .band = { 144u * MHZ, 174u * MHZ }, .min_dbm = 25.0f, .max_dbm = 30.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
-      .readings = rfmodule_2m_readings, .reading_count = (u8)array_size(rfmodule_2m_readings) },
-    { .band = { 420u * MHZ, 470u * MHZ }, .min_dbm = 25.0f, .max_dbm = 31.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
-      .readings = rfmodule_70cm_readings, .reading_count = (u8)array_size(rfmodule_70cm_readings) },
-};
-
-/* Receive has no limit of its own. This lists what cc1200_set_frequency accepts. */
-static const rf_band rfmodule_2m70cm_rx_bands[] = {
-    { 136700u * KHZ, 162u * MHZ },
-    { 162u * MHZ,    192u * MHZ },
-    { 205u * MHZ,    240u * MHZ },
-    { 273300u * KHZ, 320u * MHZ },
-    { 410u * MHZ,    480u * MHZ },
-    { 820u * MHZ,    960u * MHZ },
-};
-
-/**
- * @brief True if hz is inside one of the transmit bands.
- *
- * Only checks the center frequency, not the edges of the signal.
- *
- * @param hz  Center frequency in Hz.
- * @return    1 if transmitting is allowed there, 0 otherwise.
- */
-static bool8 rfmodule_can_tx(u32 hz){
-    ifor(i, array_size(rfmodule_2m70cm_tx_bands)){
-        if(hz >= rfmodule_2m70cm_tx_bands[i].lo_hz && hz <= rfmodule_2m70cm_tx_bands[i].hi_hz) return 1;
-    }
-    return 0;
-}
+/* ---- Chip access and amp ---- */
 
 static void rfmodule_spi_transfer(void *ctx, const u8 *tx, u8 *rx, u32 n){
     rfmodule_2m70cm_t *dev = ctx;
@@ -158,7 +259,22 @@ static void rfmodule_set_amp(rfmodule_2m70cm_t *dev, bool8 enabled){
     gpio_put(dev->config.pin_gpio1, enabled ? 0 : 1);
 }
 
-static const rf_caps *rfmodule_get_caps(void *self);
+/* ---- Bands and power ---- */
+
+/**
+ * @brief True if hz is inside one of the transmit bands.
+ *
+ * Only checks the center frequency, not the edges of the signal.
+ *
+ * @param hz  Center frequency in Hz.
+ * @return    1 if transmitting is allowed there, 0 otherwise.
+ */
+static bool8 rfmodule_can_tx(u32 hz){
+    ifor(i, array_size(rfmodule_2m70cm_tx_bands)){
+        if(hz >= rfmodule_2m70cm_tx_bands[i].lo_hz && hz <= rfmodule_2m70cm_tx_bands[i].hi_hz) return 1;
+    }
+    return 0;
+}
 
 /**
  * @brief Set the chip's output for the power asked for at this frequency.
@@ -171,9 +287,9 @@ static const rf_caps *rfmodule_get_caps(void *self);
  */
 static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
     u32 hz = dev->radio.current_frequency;
-    const rf_power_table *table = rf_power_find(rfmodule_get_caps(dev), hz);
+    const rf_power_table *table = rf_power_find(&rfmodule_2m70cm_caps, hz);
     if(!table){
-        cc1200_set_output_level(&dev->radio, -16.0f);
+        cc1200_set_output_level(&dev->radio, RFMODULE_DRIVE_MIN_DBM);
         printf("RF TX power: no table for %lu kHz, using the lowest\n", (unsigned long)(hz / KHZ));
         return;
     }
@@ -184,10 +300,14 @@ static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
         (double)drive_dbm, limited ? " (LIMITED)" : "");
 }
 
-#define RFMODULE_TX_OVERSAMPLE 4u /* CFM codes sent per audio sample */
-#define RFMODULE_BANDWIDTH_DEFAULT_HZ 25000u
-#define RFMODULE_BANDWIDTH_MAX_HZ 1666667u /* widest receive filter. The narrowest is 9470 Hz. */
-#define RFMODULE_DEVIATION_MIN_HZ 20u      /* one step. 0 would send no modulation. */
+/* ---- Bandwidth and sample rate ---- */
+
+/**
+ * @brief Audio sample rate the mode asked for, or AUDIO_SAMPLE_RATE if 0.
+ */
+static u32 rfmodule_sample_rate_hz(const rfmodule_2m70cm_t *dev){
+    return dev->path_cfg.sample_rate_hz ? dev->path_cfg.sample_rate_hz : AUDIO_SAMPLE_RATE;
+}
 
 /**
  * @brief Report the bandwidth to use. Does not write to the chip.
@@ -223,111 +343,124 @@ static u32 rfmodule_deviation_hz(rfmodule_2m70cm_t *dev){
         u32 min_half = dev->path_cfg.fm_audio_hz + RFMODULE_DEVIATION_MIN_HZ;
         return half < min_half ? RFMODULE_DEVIATION_MIN_HZ : half - dev->path_cfg.fm_audio_hz;
     }
-    return dev->path_cfg.deviation_hz ? dev->path_cfg.deviation_hz : 5u * KHZ;
+    return dev->path_cfg.deviation_hz ? dev->path_cfg.deviation_hz : RFMODULE_DEVIATION_DEFAULT_HZ;
 }
 
-/* Transparent CFM voice path. Same register block the radio was using for NBFM. */
-static void rfmodule_apply_baseband(rfmodule_2m70cm_t *dev, bool8 tx){
-    bool8 tx_audio = tx && dev->active_path == RF_PATH_FM_BASEBAND;
-    cc1200_t *radio = &dev->radio;
-    cc1200_write_cmd(radio, CC1200_CMD_SIDLE);
-
-    u8 modcfg = cc1200_read_register(radio, CC1200_REG_MODCFG_DEV_E);
-    cc1200_write_register(radio, CC1200_REG_MODCFG_DEV_E, (u8)(modcfg & 0x07));
-
-    u8 mdmcfg2 = cc1200_read_register(radio, CC1200_REG_MDMCFG2);
-    mdmcfg2 = (u8)((mdmcfg2 & 0xF0) | 0x01); /* CFM_DATA_EN; upsampler set below */
-    cc1200_write_register(radio, CC1200_REG_MDMCFG2, mdmcfg2);
-    cc1200_write_register(radio, CC1200_REG_MDMCFG0, 0x41);
-    cc1200_write_register(radio, CC1200_REG_MDMCFG1, 0x00);
-    cc1200_write_register(radio, CC1200_REG_PKT_CFG2, 0x03);
-    cc1200_write_register(radio, CC1200_REG_PKT_CFG1, 0x00);
-    cc1200_write_register(radio, CC1200_REG_PKT_CFG0, 0x40);
-    cc1200_write_register(radio, CC1200_REG_SYNC_CFG1, 0x00);
-    cc1200_write_register(radio, CC1200_REG_SYNC_CFG0, 0x00);
-    cc1200_write_register(radio, CC1200_REG_PREAMBLE_CFG1, 0x00);
-    cc1200_write_register(radio, CC1200_REG_PREAMBLE_CFG0, 0x0A);
-    cc1200_write_register(radio, CC1200_REG_IF_MIX_CFG, 0x1C);
-    cc1200_write_register(radio, CC1200_REG_DCFILT_CFG, 0x5D);
-    cc1200_write_register(radio, CC1200_REG_IQIC, 0xCB);
-    cc1200_write_register(radio, CC1200_REG_AGC_REF, 0x20);
-    cc1200_write_register(radio, CC1200_REG_AGC_GAIN_ADJUST, 0x00);
-    cc1200_write_register(radio, CC1200_REG_AGC_CS_THR, 0x0A);
-    cc1200_write_register(radio, CC1200_REG_AGC_CFG3, 0x83);
-    cc1200_write_register(radio, CC1200_REG_AGC_CFG2, 0x0C);
-    cc1200_write_register(radio, CC1200_REG_AGC_CFG1, 0x51);
-    cc1200_write_register(radio, CC1200_REG_AGC_CFG0, 0x87);
-    cc1200_write_register(radio, CC1200_REG_FIFO_CFG, 0x00);
-    cc1200_write_register(radio, CC1200_REG_FREQOFF_CFG, 0x00);
-    cc1200_write_register(radio, CC1200_REG_TOC_CFG, 0x00);
-    cc1200_write_register(radio, CC1200_REG_RFEND_CFG1, 0x3F);
-    cc1200_write_register(radio, CC1200_REG_RFEND_CFG0, 0x00);
-    /* GPIO2 ticks when the chip takes a transmit sample (30) or has a new receive sample (29). */
-    cc1200_write_register(radio, CC1200_REG_IOCFG2, tx_audio ? 30 : 29);
-    gpio_init(dev->config.pin_gpio2);
-    gpio_set_dir(dev->config.pin_gpio2, GPIO_IN);
-    gpio_pull_down(dev->config.pin_gpio2);
-    {
-        u8 ext = cc1200_read_register(radio, CC1200_REG_EXT_CTRL);
-        ext = (u8)(ext & (u8)~(1u << 0));
-        cc1200_write_register(radio, CC1200_REG_EXT_CTRL, ext);
-    }
-    cc1200_write_register(radio, CC1200_REG_CFM_TX_DATA_IN, 0);
-
-    radio->fm_channel_bw = 1;
-    {
-        float rate = dev->path_cfg.sample_rate_hz
-            ? (float)dev->path_cfg.sample_rate_hz
-            : (float)AUDIO_SAMPLE_RATE;
-        /* The chip gives one receive sample per symbol, but takes 16 transmit samples per symbol. */
-        if(tx_audio) rate = rate * (float)RFMODULE_TX_OVERSAMPLE / 16.0f;
-        cc1200_set_symbol_rate_sps(radio, rate);
-    }
-    cc1200_set_upsampler(radio, 64);
-    /* set_bw halves this when fm_channel_bw is set, so pass twice the peak deviation. */
-    cc1200_set_bw(radio, rfmodule_deviation_hz(dev) * 2u);
-    /* set_bw also picks a receive filter from the deviation. This is the one that counts. */
-    cc1200_set_rx_chan_bw(radio, rfmodule_bandwidth_hz(dev));
-}
-
-/* set_bw / set_frequency disturb the CFM bits. Put them back. Does not touch the upsampler. */
-static void rfmodule_reassert_baseband(rfmodule_2m70cm_t *dev){
-    cc1200_t *radio = &dev->radio;
-    u8 m2 = cc1200_read_register(radio, CC1200_REG_MDMCFG2);
-    cc1200_write_register(radio, CC1200_REG_MDMCFG2, (u8)(m2 | 0x01));
-    cc1200_write_register(radio, CC1200_REG_MDMCFG0, 0x41);
-    /* Keep the gain that set_bw picked. It differs from 100 kHz up, and the RSSI offset goes with it. */
-    u8 m1 = cc1200_read_register(radio, CC1200_REG_MDMCFG1);
-    cc1200_write_register(radio, CC1200_REG_MDMCFG1, (u8)(m1 & CC1200_MDMCFG1_DVGA_GAIN_MASK));
-    cc1200_write_register(radio, CC1200_REG_PKT_CFG2, 0x03);
-    cc1200_write_register(radio, CC1200_REG_IF_MIX_CFG, 0x1C);
-    cc1200_write_register(radio, CC1200_REG_DCFILT_CFG, 0x5D);
-    cc1200_write_register(radio, CC1200_REG_IQIC, 0xCB);
-    cc1200_write_register(radio, CC1200_REG_FREQOFF_CFG, 0x00);
-    cc1200_write_register(radio, CC1200_REG_TOC_CFG, 0x00);
-    cc1200_write_register(radio, CC1200_REG_AGC_CS_THR, 0x0A);
-}
+/* ---- Path setup ---- */
 
 static bool8 rfmodule_baseband_path(rf_path path){
     return path == RF_PATH_FM_BASEBAND || path == RF_PATH_CARRIER;
 }
 
 /**
- * @brief Audio sample rate the mode asked for, or AUDIO_SAMPLE_RATE if 0.
+ * @brief Write one of the rfmodule_path_registers again.
+ *
+ * @param dev      Module state.
+ * @param address  Register in that table. Does nothing if it isn't there.
  */
-static u32 rfmodule_sample_rate_hz(const rfmodule_2m70cm_t *dev){
-    return dev->path_cfg.sample_rate_hz ? dev->path_cfg.sample_rate_hz : AUDIO_SAMPLE_RATE;
+static void rfmodule_rewrite_register(rfmodule_2m70cm_t *dev, u16 address){
+    ifor(i, array_size(rfmodule_path_registers)){
+        if(rfmodule_path_registers[i].address != address) continue;
+        cc1200_write_register(&dev->radio, address, rfmodule_path_registers[i].value);
+        return;
+    }
 }
 
-/* ---- transmit audio ----
+/**
+ * @brief Switch the chip to frequency samples, with rfmodule_path_registers.
+ *
+ * @param dev  Module state. The chip must be idle.
+ */
+static void rfmodule_write_path_registers(rfmodule_2m70cm_t *dev){
+    cc1200_t *radio = &dev->radio;
+    u8 value = cc1200_read_register(radio, CC1200_REG_MODCFG_DEV_E);
+    cc1200_write_register(radio, CC1200_REG_MODCFG_DEV_E, (u8)(value & 0x07)); /* normal mode, 2-FSK. Keep the deviation. */
+
+    value = cc1200_read_register(radio, CC1200_REG_MDMCFG2);
+    cc1200_write_register(radio, CC1200_REG_MDMCFG2, (u8)((value & 0xF0) | RFMODULE_CFM_DATA_EN)); /* the upsampler is set later */
+
+    ifor(i, array_size(rfmodule_path_registers)){
+        cc1200_write_register(radio, rfmodule_path_registers[i].address, rfmodule_path_registers[i].value);
+    }
+}
+
+/**
+ * @brief Send the chip's sample clock to GPIO2, as an input on this side.
+ *
+ * @param dev       Module state.
+ * @param tx_audio  1 for the transmit clock, 0 for the receive clock.
+ */
+static void rfmodule_route_sample_clock(rfmodule_2m70cm_t *dev, bool8 tx_audio){
+    u8 pin = dev->config.pin_gpio2;
+    cc1200_write_register(&dev->radio, CC1200_REG_IOCFG2, tx_audio ? RFMODULE_GPIO2_TX_TICK : RFMODULE_GPIO2_RX_TICK);
+    gpio_init(pin);
+    gpio_set_dir(pin, GPIO_IN);
+    gpio_pull_down(pin);
+}
+
+/**
+ * @brief Set the sample rate, FM deviation and receive filter.
+ *
+ * @param dev       Module state.
+ * @param tx_audio  1 when about to transmit audio.
+ */
+static void rfmodule_set_rates(rfmodule_2m70cm_t *dev, bool8 tx_audio){
+    cc1200_t *radio = &dev->radio;
+    f32 rate = (f32)rfmodule_sample_rate_hz(dev);
+    /* The chip gives one receive sample per symbol, but takes 16 transmit samples per symbol. */
+    if(tx_audio) rate = rate * (f32)RFMODULE_TX_OVERSAMPLE / 16.0f;
+    cc1200_set_symbol_rate_sps(radio, rate);
+    cc1200_set_upsampler(radio, 64);
+    /* set_bw halves this when fm_channel_bw is set, so pass twice the peak deviation. */
+    radio->fm_channel_bw = 1;
+    cc1200_set_bw(radio, rfmodule_deviation_hz(dev) * 2u);
+    /* set_bw also picks a receive filter from the deviation. This is the one that counts. */
+    cc1200_set_rx_chan_bw(radio, rfmodule_bandwidth_hz(dev));
+}
+
+/**
+ * @brief Program the whole FM or CW path. Leaves the chip idle.
+ *
+ * @param dev  Module state.
+ * @param tx   1 to get ready to transmit, 0 to receive.
+ */
+static void rfmodule_apply_baseband(rfmodule_2m70cm_t *dev, bool8 tx){
+    bool8 tx_audio = tx && dev->active_path == RF_PATH_FM_BASEBAND;
+    cc1200_t *radio = &dev->radio;
+    cc1200_write_cmd(radio, CC1200_CMD_SIDLE);
+    rfmodule_write_path_registers(dev);
+    rfmodule_route_sample_clock(dev, tx_audio);
+
+    u8 ext = cc1200_read_register(radio, CC1200_REG_EXT_CTRL);
+    cc1200_write_register(radio, CC1200_REG_EXT_CTRL, (u8)(ext & (u8)~RFMODULE_BURST_ADDR_INCR_EN));
+    cc1200_write_register(radio, CC1200_REG_CFM_TX_DATA_IN, 0);
+    rfmodule_set_rates(dev, tx_audio);
+}
+
+/**
+ * @brief Put back the path registers that setting the bandwidth or frequency changes.
+ *
+ * Does not touch the upsampler.
+ *
+ * @param dev  Module state.
+ */
+static void rfmodule_reassert_baseband(rfmodule_2m70cm_t *dev){
+    cc1200_t *radio = &dev->radio;
+    u8 value = cc1200_read_register(radio, CC1200_REG_MDMCFG2);
+    cc1200_write_register(radio, CC1200_REG_MDMCFG2, (u8)(value | RFMODULE_CFM_DATA_EN));
+    rfmodule_rewrite_register(dev, CC1200_REG_MDMCFG0);
+    /* Keep the gain that set_bw picked. It differs from 100 kHz up, and the RSSI offset goes with it. */
+    value = cc1200_read_register(radio, CC1200_REG_MDMCFG1);
+    cc1200_write_register(radio, CC1200_REG_MDMCFG1, (u8)(value & CC1200_MDMCFG1_DVGA_GAIN_MASK));
+    ifor(i, array_size(rfmodule_retune_registers)) rfmodule_rewrite_register(dev, rfmodule_retune_registers[i]);
+}
+
+/* ---- Transmit audio ----
  * Filters the audio and raises it to 4 samples per audio sample. An interrupt hands one to the chip on each tick of its clock.
  * The mic and the chip run from different crystals, so the rate is trimmed slightly to keep the ring at its target level. */
-#define RFMODULE_TX_PHASES 64u
-#define RFMODULE_TX_CUTOFF 0.4625f /* of the audio sample rate: 3.7 kHz at 8 kHz. Flat to 3 kHz, -2 dB at 3.5 kHz, -58 dB from 4.5 kHz. */
-#define RFMODULE_TX_RING_TARGET 12u
 
 static f32 rfmodule_tx_taps[RFMODULE_TX_PHASES][RFMODULE_TX_TAPS];
-static rfmodule_2m70cm_t *rfmodule_tx_dev;
+static rfmodule_2m70cm_t *rfmodule_tx_dev; /* the module sending audio now, or null */
 
 /**
  * @brief Modified Bessel function I0, for the Kaiser window.
@@ -348,14 +481,13 @@ static f32 rfmodule_bessel_i0(f32 x){
  * Each row is scaled to a gain of 1.
  */
 static void rfmodule_tx_filter_init(void){
-    const f32 beta = 5.0f;
     ifor(p, RFMODULE_TX_PHASES){
         f32 sum = 0.0f;
         ifor(n, RFMODULE_TX_TAPS){
             f32 t = (f32)n + ((f32)p + 0.5f) / (f32)RFMODULE_TX_PHASES - (f32)RFMODULE_TX_TAPS / 2.0f;
             f32 x = 2.0f * RFMODULE_TX_CUTOFF * t * (f32)M_PI;
             f32 u = 2.0f * t / (f32)RFMODULE_TX_TAPS;
-            f32 tap = (sinf(x) / x) * rfmodule_bessel_i0(beta * sqrtf(1.0f - u * u));
+            f32 tap = (sinf(x) / x) * rfmodule_bessel_i0(RFMODULE_TX_KAISER_BETA * sqrtf(1.0f - u * u));
             rfmodule_tx_taps[p][n] = tap;
             sum += tap;
         }
@@ -392,7 +524,7 @@ static void rfmodule_tx_irq_enable(rfmodule_2m70cm_t *dev, bool8 on){
  * @brief Interrupt: hand the next CFM code to the chip.
  *
  * Runs on the radio core, once per tick of the chip's transmit clock. Counts
- * a gap if no code is ready. Turns itself off if the clock is more than 5%
+ * a gap if no code is ready. Turns itself off if the clock is too far
  * off, and rfmodule_tx_push then writes to the chip directly.
  */
 static void __not_in_flash_func(rfmodule_tx_irq)(void){
@@ -408,35 +540,20 @@ static void __not_in_flash_func(rfmodule_tx_irq)(void){
     } else {
         tx->gaps++;
     }
-    if((tx->ticks & 63u) == 0){
-        /* Off by more than 5%: not the clock we asked for. One that is much too fast would also leave the core no time
+    if((tx->ticks & (RFMODULE_TX_WINDOW - 1u)) == 0){
+        /* Too far off: not the clock we asked for. One that is much too fast would also leave the core no time
          * for anything else. */
         u32 now = time_us_32();
         u32 took_us = now - tx->window_us;
-        u32 want_us = 64u * 1000000u / (rfmodule_sample_rate_hz(dev) * RFMODULE_TX_OVERSAMPLE);
-        if(tx->ticks && (took_us < want_us - want_us / 20u || took_us > want_us + want_us / 20u)){
+        u32 want_us = RFMODULE_TX_WINDOW * 1000000u / (rfmodule_sample_rate_hz(dev) * RFMODULE_TX_OVERSAMPLE);
+        u32 error_us = want_us / (100u / RFMODULE_CLOCK_ERROR_PERCENT);
+        if(tx->ticks && (took_us < want_us - error_us || took_us > want_us + error_us)){
             tx->clocked = 0;
             rfmodule_tx_irq_enable(dev, 0);
         }
         tx->window_us = now;
     }
     tx->ticks++;
-}
-
-/**
- * @brief End transmit audio and free the SPI bus for other calls.
- *
- * Prints which clock was used and how many gaps there were. Does nothing if
- * transmit audio is not running.
- *
- * @param dev  Module state.
- */
-static void rfmodule_tx_stop(rfmodule_2m70cm_t *dev){
-    if(rfmodule_tx_dev != dev) return;
-    rfmodule_tx_irq_enable(dev, 0);
-    rfmodule_tx_dev = 0;
-    printf("RF TX clock=%s gaps=%lu\n", dev->tx.clocked ? "radio" : "timer", (unsigned long)dev->tx.gaps);
-    dev->tx.clocked = 0;
 }
 
 /**
@@ -472,9 +589,25 @@ static void rfmodule_tx_start(rfmodule_2m70cm_t *dev){
 }
 
 /**
+ * @brief End transmit audio and free the SPI bus for other calls.
+ *
+ * Prints which clock was used and how many gaps there were. Does nothing if
+ * transmit audio is not running.
+ *
+ * @param dev  Module state.
+ */
+static void rfmodule_tx_stop(rfmodule_2m70cm_t *dev){
+    if(rfmodule_tx_dev != dev) return;
+    rfmodule_tx_irq_enable(dev, 0);
+    rfmodule_tx_dev = 0;
+    printf("RF TX clock=%s gaps=%lu\n", dev->tx.clocked ? "radio" : "timer", (unsigned long)dev->tx.gaps);
+    dev->tx.clocked = 0;
+}
+
+/**
  * @brief Filter one audio sample and queue about four CFM codes from it.
  *
- * Never waits for the chip. If its clock stops or never starts for 5 ms,
+ * Never waits for the chip. If its clock stops or never starts,
  * turns the interrupt off and writes one code per audio sample instead.
  *
  * @param dev     Module state, after rfmodule_tx_start.
@@ -490,7 +623,7 @@ static void rfmodule_tx_push(rfmodule_2m70cm_t *dev, i16 sample){
         bool8 full = level + RFMODULE_TX_OVERSAMPLE + 1u > RFMODULE_TX_RING;
         tx->waiting = full ? tx->waiting + 1u : 0;
         if(!full){
-            f32 trim = 1.0f + 0.0002f * ((f32)level - (f32)RFMODULE_TX_RING_TARGET);
+            f32 trim = 1.0f + RFMODULE_TX_RATE_TRIM * ((f32)level - (f32)RFMODULE_TX_RING_TARGET);
             while(tx->position < 1.0f){
                 tx->ring[tx->w % RFMODULE_TX_RING] = rfmodule_tx_code(tx, tx->position);
                 tx->w++;
@@ -501,8 +634,8 @@ static void rfmodule_tx_push(rfmodule_2m70cm_t *dev, i16 sample){
     } else if(tx->clocked){
         tx->waiting++; /* the clock has not started yet */
     }
-    /* Stopped or never started, for 5 ms. */
-    if(tx->clocked && tx->waiting >= rfmodule_sample_rate_hz(dev) / 200u){
+    /* Stopped or never started. */
+    if(tx->clocked && tx->waiting >= rfmodule_sample_rate_hz(dev) / (1000u / RFMODULE_TX_CLOCK_WAIT_MS)){
         rfmodule_tx_irq_enable(dev, 0);
         tx->clocked = 0;
     }
@@ -510,7 +643,8 @@ static void rfmodule_tx_push(rfmodule_2m70cm_t *dev, i16 sample){
     if(!tx->clocked) cc1200_write_register(&dev->radio, CC1200_REG_CFM_TX_DATA_IN, (u8)rfmodule_tx_code(tx, 0.0f));
 }
 
-/* ---- receive clock ---- */
+/* ---- Receive clock ---- */
+
 /**
  * @brief True if the receive clock has ticked since the last call.
  *
@@ -542,7 +676,7 @@ static void rfmodule_rx_start(rfmodule_2m70cm_t *dev){
 /**
  * @brief Wait for the next receive sample, 1.5 sample times at most.
  *
- * Clears rx_clocked if the clock stops or stays more than 5% off, so the
+ * Clears rx_clocked if the clock stops or stays too far off, so the
  * caller's timer takes over until receive starts again.
  *
  * @param dev  Module state.
@@ -555,118 +689,105 @@ static void rfmodule_rx_wait(rfmodule_2m70cm_t *dev){
         now = time_us_32();
         if(now - dev->rx_tick_us >= limit_us){
             dev->rx_tick_us = now;
-            if(++dev->rx_missed >= 16u) dev->rx_clocked = 0;
+            if(++dev->rx_missed >= RFMODULE_RX_MISSED_MAX) dev->rx_clocked = 0;
             return;
         }
     }
     now = time_us_32();
     dev->rx_missed = 0;
     dev->rx_tick_us = now;
-    if((++dev->rx_ticks & 255u) == 0){
-        u32 want_us = 256u * 1000000u / rate;
+    if((++dev->rx_ticks & (RFMODULE_RX_WINDOW - 1u)) == 0){
+        u32 want_us = RFMODULE_RX_WINDOW * 1000000u / rate;
         u32 took_us = now - dev->rx_window_us;
         dev->rx_window_us = now;
-        if(took_us > want_us - want_us / 20u && took_us < want_us + want_us / 20u) dev->rx_bad_windows = 0;
-        else if(++dev->rx_bad_windows >= 3u) dev->rx_clocked = 0;
+        u32 error_us = want_us / (100u / RFMODULE_CLOCK_ERROR_PERCENT);
+        if(took_us > want_us - error_us && took_us < want_us + error_us) dev->rx_bad_windows = 0;
+        else if(++dev->rx_bad_windows >= RFMODULE_RX_BAD_WINDOWS_MAX) dev->rx_clocked = 0;
+    }
+}
+
+/* ---- Startup and setup (rf_module.h) ---- */
+
+/**
+ * @brief Set up the control pins, and the buses that nothing else has set up.
+ *
+ * @param dev  Module state, with config filled in.
+ */
+static void rfmodule_init_pins(rfmodule_2m70cm_t *dev){
+    const rf_module_hw *hw = &dev->config;
+    gpio_init(hw->pin_gpio0);
+    gpio_set_dir(hw->pin_gpio0, GPIO_OUT);
+    gpio_init(hw->pin_gpio1);
+    gpio_set_dir(hw->pin_gpio1, GPIO_OUT);
+
+    if(!hw->spi_shared){
+        spi_init((spi_inst_t *)hw->spi_port, hw->spi_baudrate);
+        gpio_set_function(hw->spi_pin_mosi, GPIO_FUNC_SPI);
+        gpio_set_function(hw->spi_pin_miso, GPIO_FUNC_SPI);
+        gpio_set_function(hw->spi_pin_sck, GPIO_FUNC_SPI);
+        gpio_init(hw->spi_pin_cs);
+        gpio_set_dir(hw->spi_pin_cs, GPIO_OUT);
+        gpio_put(hw->spi_pin_cs, 1);
+    }
+    if(!hw->i2c_shared){
+        i2c_init((i2c_inst_t *)hw->i2c_port, hw->i2c_baudrate);
+        gpio_set_function(hw->i2c_pin_sda, GPIO_FUNC_I2C);
+        gpio_set_function(hw->i2c_pin_scl, GPIO_FUNC_I2C);
+        gpio_pull_up(hw->i2c_pin_sda);
+        gpio_pull_up(hw->i2c_pin_scl);
     }
 }
 
 /**
- * @brief True if rfmodule_read_samples is following the chip's receive clock.
+ * @brief Set up the pins, turn the amp off and reset the chip.
  *
  * @param self  Module state.
- * @return      1 in receive with a good clock, 0 otherwise.
+ * @param hw    Pins and buses to use, or null to keep the last ones.
+ * @return      RF_OK, or RF_ERR_PARAM. Does not check that the chip answers.
  */
-static bool8 rfmodule_sample_clock(void *self){
-    rfmodule_2m70cm_t *dev = self;
-    return dev && dev->radio_state == RF_STATE_RX && dev->rx_clocked;
-}
-
-static void rfmodule_announce(rfmodule_2m70cm_t *dev){
-    if(dev->announced) return;
-    dev->announced = 1;
-    printf("RF RX ready @ %lu kHz (rxBW=%lu Hz, IFMIX=%02X M0=%02X)\n",
-        (unsigned long)(dev->radio.current_frequency / KHZ),
-        (unsigned long)dev->radio.current_rx_chan_bw_hz,
-        cc1200_read_register(&dev->radio, CC1200_REG_IF_MIX_CFG),
-        cc1200_read_register(&dev->radio, CC1200_REG_MDMCFG0));
-}
-
 static rf_err rfmodule_init(void *self, const rf_module_hw *hw){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
     if(hw) dev->config = *hw;
-    dev->tx_dbm = 25.0f;
+    dev->tx_dbm = RFMODULE_TX_DBM_DEFAULT;
     dev->bandwidth_hz = 0;
     dev->active_path = RF_PATH_NONE;
     dev->radio_state = RF_STATE_IDLE;
     dev->announced = 0;
     dev->rx_clocked = 0;
-    rfmodule_tx_filter_init();
     dev->radio.bus.ctx = dev;
     dev->radio.bus.transfer = rfmodule_spi_transfer;
     dev->radio.bus.set_cs = rfmodule_spi_cs;
     dev->radio.bus.delay_us = rfmodule_bus_delay;
+    rfmodule_tx_filter_init();
 
-    gpio_init(dev->config.pin_gpio0);
-    gpio_set_dir(dev->config.pin_gpio0, GPIO_OUT);
-    gpio_init(dev->config.pin_gpio1);
-    gpio_set_dir(dev->config.pin_gpio1, GPIO_OUT);
-
-    if(!dev->config.spi_shared){
-        spi_init((spi_inst_t *)dev->config.spi_port, dev->config.spi_baudrate);
-        gpio_set_function(dev->config.spi_pin_mosi, GPIO_FUNC_SPI);
-        gpio_set_function(dev->config.spi_pin_miso, GPIO_FUNC_SPI);
-        gpio_set_function(dev->config.spi_pin_sck, GPIO_FUNC_SPI);
-        gpio_init(dev->config.spi_pin_cs);
-        gpio_set_dir(dev->config.spi_pin_cs, GPIO_OUT);
-        gpio_put(dev->config.spi_pin_cs, 1);
-    }
-    if(!dev->config.i2c_shared){
-        i2c_init((i2c_inst_t *)dev->config.i2c_port, dev->config.i2c_baudrate);
-        gpio_set_function(dev->config.i2c_pin_sda, GPIO_FUNC_I2C);
-        gpio_set_function(dev->config.i2c_pin_scl, GPIO_FUNC_I2C);
-        gpio_pull_up(dev->config.i2c_pin_sda);
-        gpio_pull_up(dev->config.i2c_pin_scl);
-    }
-
+    rfmodule_init_pins(dev);
     rfmodule_set_amp(dev, 0);
     gpio_put(dev->config.pin_gpio0, 0);
-    sleep_ms(10);
+    sleep_ms(RFMODULE_RESET_MS);
     gpio_put(dev->config.pin_gpio0, 1);
-    sleep_ms(10);
+    sleep_ms(RFMODULE_RESET_MS);
     cc1200_init_defaults(&dev->radio);
     return RF_OK;
 }
 
 static const rf_caps *rfmodule_get_caps(void *self){
     (void)self;
-    static const rf_caps caps = {
-        .name = "2M70CM",
-        .paths = RF_PATH_FM_BASEBAND | RF_PATH_CARRIER,
-        .tx_bands = rfmodule_2m70cm_tx_bands,
-        .tx_band_count = (u8)array_size(rfmodule_2m70cm_tx_bands),
-        .rx_bands = rfmodule_2m70cm_rx_bands,
-        .rx_band_count = (u8)array_size(rfmodule_2m70cm_rx_bands),
-        .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
-        .tx_power = rfmodule_2m70cm_tx_power,
-        .tx_power_count = (u8)array_size(rfmodule_2m70cm_tx_power),
-    };
-    return &caps;
+    return &rfmodule_2m70cm_caps;
 }
 
 static rf_err rfmodule_configure(void *self, const rf_path_config *cfg){
     rfmodule_2m70cm_t *dev = self;
-    const rf_caps *caps;
     if(!dev || !cfg) return RF_ERR_PARAM;
-    caps = rfmodule_get_caps(dev);
-    if((caps->paths & cfg->path) == 0 || !rfmodule_baseband_path(cfg->path)) return RF_ERR_UNSUPPORTED;
+    if((rfmodule_2m70cm_caps.paths & cfg->path) == 0 || !rfmodule_baseband_path(cfg->path)) return RF_ERR_UNSUPPORTED;
     dev->path_cfg = *cfg;
     rfmodule_tx_stop(dev);
     dev->active_path = cfg->path;
     rfmodule_apply_baseband(dev, 0);
     return RF_OK;
 }
+
+/* ---- Tuning, power and state (rf_module.h) ---- */
 
 /**
  * @brief Tune the chip, then go back to receiving or transmitting.
@@ -711,46 +832,111 @@ static rf_err rfmodule_set_tx_power(void *self, f32 dbm){
     return RF_OK;
 }
 
+static void rfmodule_announce(rfmodule_2m70cm_t *dev){
+    if(dev->announced) return;
+    dev->announced = 1;
+    printf("RF RX ready @ %lu kHz (rxBW=%lu Hz, IFMIX=%02X M0=%02X)\n",
+        (unsigned long)(dev->radio.current_frequency / KHZ),
+        (unsigned long)dev->radio.current_rx_chan_bw_hz,
+        cc1200_read_register(&dev->radio, CC1200_REG_IF_MIX_CFG),
+        cc1200_read_register(&dev->radio, CC1200_REG_MDMCFG0));
+}
+
+/**
+ * @brief Stop receiving or transmitting, with the amp off.
+ */
+static void rfmodule_enter_idle(rfmodule_2m70cm_t *dev){
+    cc1200_write_cmd(&dev->radio, CC1200_CMD_SIDLE);
+    rfmodule_set_amp(dev, 0);
+    dev->radio_state = RF_STATE_IDLE;
+}
+
+/**
+ * @brief Program the path and frequency again, then receive with the amp off.
+ */
+static void rfmodule_enter_rx(rfmodule_2m70cm_t *dev){
+    cc1200_t *radio = &dev->radio;
+    rfmodule_apply_baseband(dev, 0);
+    if(radio->current_frequency) cc1200_set_frequency(radio, radio->current_frequency);
+    rfmodule_reassert_baseband(dev);
+    rfmodule_set_amp(dev, 0);
+    cc1200_enter_rx(radio);
+    dev->radio_state = RF_STATE_RX;
+    rfmodule_rx_start(dev);
+    rfmodule_announce(dev);
+}
+
+/**
+ * @brief Turn the amp on, program the power, path and frequency, then transmit.
+ *
+ * @param dev  Module state, tuned to a frequency in the transmit bands.
+ */
+static void rfmodule_enter_tx(rfmodule_2m70cm_t *dev){
+    cc1200_t *radio = &dev->radio;
+    cc1200_write_cmd(radio, CC1200_CMD_SIDLE);
+    rfmodule_set_amp(dev, 1);
+    rfmodule_program_power(dev);
+    rfmodule_apply_baseband(dev, 1);
+    if(radio->current_frequency) cc1200_set_frequency(radio, radio->current_frequency);
+    cc1200_write_register(radio, CC1200_REG_CFM_TX_DATA_IN, 0);
+    cc1200_enter_tx(radio);
+    dev->radio_state = RF_STATE_TX;
+    if(dev->active_path == RF_PATH_FM_BASEBAND) rfmodule_tx_start(dev);
+}
+
+/**
+ * @brief Switch between idle, receive and transmit.
+ *
+ * @param self   Module state.
+ * @param state  State to go to.
+ * @return       RF_OK, or RF_ERR_PARAM if no path is configured, or if the
+ *               frequency is outside the transmit bands. It then keeps receiving.
+ */
 static rf_err rfmodule_set_state(void *self, rf_state state){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
     rfmodule_tx_stop(dev);
     if(state == RF_STATE_IDLE){
-        cc1200_write_cmd(&dev->radio, CC1200_CMD_SIDLE);
-        rfmodule_set_amp(dev, 0);
-        dev->radio_state = RF_STATE_IDLE;
+        rfmodule_enter_idle(dev);
         return RF_OK;
     }
     if(!rfmodule_baseband_path(dev->active_path)) return RF_ERR_PARAM;
-
     if(state == RF_STATE_TX){
         if(!rfmodule_can_tx(dev->radio.current_frequency)) return RF_ERR_PARAM;
-        cc1200_write_cmd(&dev->radio, CC1200_CMD_SIDLE);
-        rfmodule_set_amp(dev, 1);
-        rfmodule_program_power(dev);
-        rfmodule_apply_baseband(dev, 1);
-        if(dev->radio.current_frequency){
-            cc1200_set_frequency(&dev->radio, dev->radio.current_frequency);
-        }
-        cc1200_write_register(&dev->radio, CC1200_REG_CFM_TX_DATA_IN, 0);
-        cc1200_enter_tx(&dev->radio);
-        dev->radio_state = RF_STATE_TX;
-        if(dev->active_path == RF_PATH_FM_BASEBAND) rfmodule_tx_start(dev);
-        return RF_OK;
+        rfmodule_enter_tx(dev);
+    } else {
+        rfmodule_enter_rx(dev);
     }
-
-    rfmodule_apply_baseband(dev, 0);
-    if(dev->radio.current_frequency){
-        cc1200_set_frequency(&dev->radio, dev->radio.current_frequency);
-    }
-    rfmodule_reassert_baseband(dev);
-    rfmodule_set_amp(dev, 0);
-    cc1200_enter_rx(&dev->radio);
-    dev->radio_state = RF_STATE_RX;
-    rfmodule_rx_start(dev);
-    rfmodule_announce(dev);
     return RF_OK;
 }
+
+/**
+ * @brief Set the bandwidth, for receive and transmit.
+ *
+ * While receiving, this reaches the chip through rfmodule_set_state, which
+ * calls rfmodule_apply_baseband to write the filter and deviation registers.
+ * Receive restarts briefly. In any other state the value is only stored.
+ * While transmitting, it is written when PTT is released.
+ *
+ * @param self  Module state.
+ * @param hz    Bandwidth in Hz, or 0 for the mode's own.
+ * @return      RF_OK, or RF_ERR_PARAM.
+ */
+static rf_err rfmodule_set_bandwidth(void *self, u32 hz){
+    rfmodule_2m70cm_t *dev = self;
+    if(!dev) return RF_ERR_PARAM;
+    dev->bandwidth_hz = hz;
+    if(dev->radio_state == RF_STATE_RX) return rfmodule_set_state(dev, RF_STATE_RX);
+    return RF_OK;
+}
+
+static u32 rfmodule_rx_bandwidth_hz(void *self){
+    rfmodule_2m70cm_t *dev = self;
+    if(!dev) return 0;
+    return dev->radio.current_rx_chan_bw_hz;
+}
+
+/* ---- Signal level and samples (rf_module.h) ---- */
 
 static rf_err rfmodule_read_rssi(void *self, rf_rssi *out){
     rfmodule_2m70cm_t *dev = self;
@@ -764,6 +950,17 @@ static rf_err rfmodule_read_rssi(void *self, rf_rssi *out){
     out->valid = (ok == 0);
     if(ok == 0) out->dbm = dbm;
     return RF_OK;
+}
+
+/**
+ * @brief True if rfmodule_read_samples is following the chip's receive clock.
+ *
+ * @param self  Module state.
+ * @return      1 in receive with a good clock, 0 otherwise.
+ */
+static bool8 rfmodule_sample_clock(void *self){
+    rfmodule_2m70cm_t *dev = self;
+    return dev && dev->radio_state == RF_STATE_RX && dev->rx_clocked;
 }
 
 static u32 rfmodule_read_samples(void *self, i16 *out, u32 max_count){
@@ -790,31 +987,7 @@ static u32 rfmodule_write_samples(void *self, const i16 *in, u32 count){
     return 1;
 }
 
-static u32 rfmodule_rx_bandwidth_hz(void *self){
-    rfmodule_2m70cm_t *dev = self;
-    if(!dev) return 0;
-    return dev->radio.current_rx_chan_bw_hz;
-}
-
-/**
- * @brief Set the bandwidth, for receive and transmit.
- *
- * While receiving, this reaches the chip through rfmodule_set_state, which
- * calls rfmodule_apply_baseband to write the filter and deviation registers.
- * Receive restarts briefly. In any other state the value is only stored.
- * While transmitting, it is written when PTT is released.
- *
- * @param self  Module state.
- * @param hz    Bandwidth in Hz, or 0 for the mode's own.
- * @return      RF_OK, or RF_ERR_PARAM.
- */
-static rf_err rfmodule_set_bandwidth(void *self, u32 hz){
-    rfmodule_2m70cm_t *dev = self;
-    if(!dev) return RF_ERR_PARAM;
-    dev->bandwidth_hz = hz;
-    if(dev->radio_state == RF_STATE_RX) return rfmodule_set_state(dev, RF_STATE_RX);
-    return RF_OK;
-}
+/* ---- The functions rf.h calls ---- */
 
 static const rf_module_ops rfmodule_2m70cm_ops = {
     .init = rfmodule_init,

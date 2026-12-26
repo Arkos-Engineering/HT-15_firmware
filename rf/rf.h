@@ -1,6 +1,10 @@
 /* The radio. The rest of the firmware uses these calls and never names a module.
- * To add a module, implement rf_module.h in rf/modules, then include it and bind it in the implementation below.
- * Define HT15_RF_IMPLEMENTATION before including this in one source file. */
+ * Define HT15_RF_IMPLEMENTATION before including this in one source file.
+ *
+ * Most code only needs rf_io and the first three calls: rf_init once, then rf_update and rf_process in the realtime loop.
+ * To change frequency, mode, bandwidth, power or PTT, write to rf_io.
+ *
+ * To add a module, implement rf_module.h in rf/modules, then include it and bind it in the implementation below. */
 
 #if !defined(HT15_RF_H)
 #define HT15_RF_H
@@ -11,12 +15,24 @@
 extern "C" {
 #endif
 
+/* ======== Settings ======== */
+
+#define RF_SPI_HZ (10 * MHZ)     /* bus to the module */
+#define RF_I2C_HZ (100 * KHZ)    /* shared with the audio codec */
+#define RF_SIGNAL_CHECK_US 8000u /* between signal level and squelch checks: 125 times a second */
+#define RF_BLOCK_MAX 1u          /* most samples per rf_process call. The 2M/70CM module reads and writes one at a time. */
+#define RF_MODE_MEM 64           /* bytes for the state of the running mode */
+
+/* ======== State ======== */
+
 /* The state of the whole radio. The main loop sets what it wants here and reads back what the
  * radio is doing. See ht_mode_io for which core writes what. */
 extern ht_mode_io rf_io;
 
-/* Most samples per rf_process call. The 2M/70CM module reads and writes one at a time. */
-#define RF_BLOCK_MAX 1u
+/* ======== Running the radio ======== */
+
+/* The radio core (core 1) owns the chip and its SPI bus, so once it is running only it makes the calls in this file.
+ * Core 0 makes them during startup, and changes rf_io after that. rf_get_caps and rf_max_tx_dbm are safe on either core. */
 
 /**
  * @brief Pick the RF module, set up its pins and reset the chip.
@@ -27,9 +43,6 @@ extern ht_mode_io rf_io;
  * @return  RF_OK, or the module's own init error.
  */
 rf_err rf_init(void);
-
-/* The radio core (core 1) owns the chip and its SPI bus, so only it makes the calls
- * below once it is running. Core 0 only makes them during startup, and changes rf_io after that. */
 
 /**
  * @brief Pass whatever changed in rf_io to the chip.
@@ -58,7 +71,11 @@ void rf_update(void);
  */
 bool8 rf_process(const i32 *mic, i32 *speaker, u32 count);
 
-/* The rest are what those two are made of. They return RF_ERR_UNSUPPORTED or 0 when the module lacks the operation. */
+/* ======== What rf_update and rf_process are made of ======== */
+
+/* These return RF_ERR_UNSUPPORTED or 0 when the module lacks the operation. */
+
+/* ---- What the module can do ---- */
 
 /**
  * @brief Get what the module can do: paths, bands, sample rate and power.
@@ -66,6 +83,20 @@ bool8 rf_process(const i32 *mic, i32 *speaker, u32 count);
  * @return  The module's limits, or null if there is no module.
  */
 const rf_caps *rf_get_caps(void);
+
+/**
+ * @brief Report the highest transmit power at a frequency.
+ *
+ * Comes from the power readings in the module. Does not touch the chip, so
+ * either core can call it at any time after rf_init. Does not check that
+ * transmitting is allowed there.
+ *
+ * @param hz  Center frequency in Hz.
+ * @return    Power in dBm, or -128 if the module has no readings for that band.
+ */
+f32 rf_max_tx_dbm(u32 hz);
+
+/* ---- Setup and tuning ---- */
 
 /**
  * @brief Set the module up for a mode. The mode fills cfg in its init.
@@ -100,18 +131,6 @@ rf_err rf_set_frequency(u32 hz);
 rf_err rf_set_tx_power(f32 dbm);
 
 /**
- * @brief Report the highest transmit power at a frequency.
- *
- * Comes from the power readings in the module. Does not touch the chip, so
- * either core can call it at any time after rf_init. Does not check that
- * transmitting is allowed there.
- *
- * @param hz  Center frequency in Hz.
- * @return    Power in dBm, or -128 if the module has no readings for that band.
- */
-f32 rf_max_tx_dbm(u32 hz);
-
-/**
  * @brief Switch between idle, receive and transmit.
  *
  * Programs the whole path again, including the bandwidth, so it is also how
@@ -122,6 +141,48 @@ f32 rf_max_tx_dbm(u32 hz);
  *               frequency is outside the transmit bands.
  */
 rf_err rf_set_state(rf_state state);
+
+/* ---- Bandwidth ---- */
+
+/**
+ * @brief Set the transmit and receive bandwidth.
+ *
+ * The main loop writes rf_io.bandwidth_hz instead, and rf_update calls this.
+ *
+ * Takes any value and gets as close as the module can. The receive filter
+ * goes to the next step up, never down. FM voice sets the transmit width with
+ * the deviation. In CW only the receive filter changes.
+ *
+ * While receiving, the chip is programmed before this returns. While
+ * transmitting, the value is held and programmed when PTT is released. It
+ * stays set when the mode changes.
+ *
+ * @param hz  Bandwidth in Hz, or 0 for the mode's own.
+ * @return    RF_OK, or an error from restarting receive.
+ */
+rf_err rf_set_bandwidth(u32 hz);
+
+/**
+ * @brief Report the bandwidth asked for. Does not change anything.
+ *
+ * This is the last rf_set_bandwidth value, or the mode's own if none is set,
+ * limited to what the module can do.
+ *
+ * @return  Bandwidth in Hz, or 0 if there is no module.
+ */
+u32 rf_bandwidth_hz(void);
+
+/**
+ * @brief Report the receive filter width on the chip. Does not change anything.
+ *
+ * The chip only has certain widths, so this can be wider than the bandwidth
+ * asked for. Use rf_set_bandwidth to set it.
+ *
+ * @return  Filter width in Hz, or 0 if there is no module.
+ */
+u32 rf_rx_bandwidth_hz(void);
+
+/* ---- Signal level and samples ---- */
 
 /**
  * @brief Read the received signal strength and carrier sense.
@@ -165,49 +226,13 @@ u32 rf_write_samples(const i16 *in, u32 count);
  */
 bool8 rf_sample_clock(void);
 
-/**
- * @brief Set the transmit and receive bandwidth.
- *
- * The main loop writes rf_io.bandwidth_hz instead, and rf_update calls this.
- *
- * Takes any value and gets as close as the module can. The receive filter
- * goes to the next step up, never down. FM voice sets the transmit width with
- * the deviation. In CW only the receive filter changes.
- *
- * While receiving, the chip is programmed before this returns. While
- * transmitting, the value is held and programmed when PTT is released. It
- * stays set when the mode changes.
- *
- * @param hz  Bandwidth in Hz, or 0 for the mode's own.
- * @return    RF_OK, or an error from restarting receive.
- */
-rf_err rf_set_bandwidth(u32 hz);
-
-/**
- * @brief Report the bandwidth asked for. Does not change anything.
- *
- * This is the last rf_set_bandwidth value, or the mode's own if none is set,
- * limited to what the module can do.
- *
- * @return  Bandwidth in Hz, or 0 if there is no module.
- */
-u32 rf_bandwidth_hz(void);
-
-/**
- * @brief Report the receive filter width on the chip. Does not change anything.
- *
- * The chip only has certain widths, so this can be wider than the bandwidth
- * asked for. Use rf_set_bandwidth to set it.
- *
- * @return  Filter width in Hz, or 0 if there is no module.
- */
-u32 rf_rx_bandwidth_hz(void);
-
 #if defined(__cplusplus)
 }
 #endif
 
 #endif /* HT15_RF_H */
+
+/* ======== Implementation ======== */
 
 #if defined(HT15_RF_IMPLEMENTATION)
 
@@ -222,12 +247,13 @@ u32 rf_rx_bandwidth_hz(void);
 extern "C" {
 #endif
 
+ht_mode_io rf_io = { .rssi_dbm = -128.0f };
+
+/* The module in use */
 static rfmodule_2m70cm_t rf_2m70cm;
 static rf_module rf_active;
 
-ht_mode_io rf_io = { .rssi_dbm = -128.0f };
-
-/* What the chip was last told. */
+/* What the chip was last told. rf_update compares it with rf_io. */
 static struct {
     const ht_mode *mode;
     u32 frequency_hz;
@@ -235,11 +261,12 @@ static struct {
     bool8 ptt;
 } rf_applied;
 
-#define RF_SIGNAL_CHECK_US 8000u /* 125 times a second */
-#define RF_MODE_MEM 64
+/* Memory for the running mode and its samples */
 static _Alignas(8) u8 rf_mode_mem[RF_MODE_MEM];
 static i16 rf_block_in[RF_BLOCK_MAX];
 static i16 rf_block_out[RF_BLOCK_MAX];
+
+/* ---- Startup ---- */
 
 rf_err rf_init(void){
     const rf_module_hw hw = {
@@ -248,12 +275,12 @@ rf_err rf_init(void){
         .spi_pin_miso = pin_rf_sdo,
         .spi_pin_sck = pin_rf_sclk,
         .spi_pin_cs = pin_rf_sel,
-        .spi_baudrate = 10 * MHZ,
+        .spi_baudrate = RF_SPI_HZ,
         .spi_shared = false,
         .i2c_port = i2c1,
         .i2c_pin_sda = pin_i2c1_sda,
         .i2c_pin_scl = pin_i2c1_scl,
-        .i2c_baudrate = 100 * KHZ,
+        .i2c_baudrate = RF_I2C_HZ,
         .i2c_shared = true,
         .pin_gpio0 = pin_rf_gpio0,
         .pin_gpio1 = pin_rf_gpio1,
@@ -266,70 +293,7 @@ rf_err rf_init(void){
     return rf_active.ops->init(rf_active.self, &hw);
 }
 
-const rf_caps *rf_get_caps(void){
-    if(!rf_active.ops || !rf_active.ops->get_caps) return 0;
-    return rf_active.ops->get_caps(rf_active.self);
-}
-
-rf_err rf_configure(const rf_path_config *cfg){
-    if(!rf_active.ops || !rf_active.ops->configure) return RF_ERR_UNSUPPORTED;
-    return rf_active.ops->configure(rf_active.self, cfg);
-}
-
-rf_err rf_set_frequency(u32 hz){
-    if(!rf_active.ops || !rf_active.ops->set_frequency) return RF_ERR_UNSUPPORTED;
-    return rf_active.ops->set_frequency(rf_active.self, hz);
-}
-
-rf_err rf_set_tx_power(f32 dbm){
-    if(!rf_active.ops || !rf_active.ops->set_tx_power) return RF_ERR_UNSUPPORTED;
-    return rf_active.ops->set_tx_power(rf_active.self, dbm);
-}
-
-f32 rf_max_tx_dbm(u32 hz){
-    const rf_power_table *table = rf_power_find(rf_get_caps(), hz);
-    return table ? rf_power_max_dbm(table, hz) : -128.0f;
-}
-
-rf_err rf_set_state(rf_state state){
-    if(!rf_active.ops || !rf_active.ops->set_state) return RF_ERR_UNSUPPORTED;
-    return rf_active.ops->set_state(rf_active.self, state);
-}
-
-rf_err rf_read_rssi(rf_rssi *out){
-    if(!rf_active.ops || !rf_active.ops->read_rssi) return RF_ERR_UNSUPPORTED;
-    return rf_active.ops->read_rssi(rf_active.self, out);
-}
-
-u32 rf_read_samples(i16 *out, u32 max_count){
-    if(!rf_active.ops || !rf_active.ops->read_samples) return 0;
-    return rf_active.ops->read_samples(rf_active.self, out, max_count);
-}
-
-u32 rf_write_samples(const i16 *in, u32 count){
-    if(!rf_active.ops || !rf_active.ops->write_samples) return 0;
-    return rf_active.ops->write_samples(rf_active.self, in, count);
-}
-
-bool8 rf_sample_clock(void){
-    if(!rf_active.ops || !rf_active.ops->sample_clock) return 0;
-    return rf_active.ops->sample_clock(rf_active.self);
-}
-
-u32 rf_rx_bandwidth_hz(void){
-    if(!rf_active.ops || !rf_active.ops->rx_bandwidth_hz) return 0;
-    return rf_active.ops->rx_bandwidth_hz(rf_active.self);
-}
-
-rf_err rf_set_bandwidth(u32 hz){
-    if(!rf_active.ops || !rf_active.ops->set_bandwidth) return RF_ERR_UNSUPPORTED;
-    return rf_active.ops->set_bandwidth(rf_active.self, hz);
-}
-
-u32 rf_bandwidth_hz(void){
-    if(!rf_active.ops || !rf_active.ops->bandwidth_hz) return 0;
-    return rf_active.ops->bandwidth_hz(rf_active.self);
-}
+/* ---- Applying changes from rf_io ---- */
 
 /**
  * @brief Set the module up for a mode and start receiving.
@@ -407,6 +371,8 @@ void rf_update(void){
     rf_applied.ptt = ptt;
 }
 
+/* ---- Moving samples ---- */
+
 /**
  * @brief Read the signal level and ask the mode about the squelch.
  */
@@ -445,6 +411,73 @@ bool8 rf_process(const i32 *mic, i32 *speaker, u32 count){
     }
     rf_io.radio_clock = rf_sample_clock();
     return rf_io.emit_audio;
+}
+
+/* ---- Passed on to the module ---- */
+
+const rf_caps *rf_get_caps(void){
+    if(!rf_active.ops || !rf_active.ops->get_caps) return 0;
+    return rf_active.ops->get_caps(rf_active.self);
+}
+
+f32 rf_max_tx_dbm(u32 hz){
+    const rf_power_table *table = rf_power_find(rf_get_caps(), hz);
+    return table ? rf_power_max_dbm(table, hz) : -128.0f;
+}
+
+rf_err rf_configure(const rf_path_config *cfg){
+    if(!rf_active.ops || !rf_active.ops->configure) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->configure(rf_active.self, cfg);
+}
+
+rf_err rf_set_frequency(u32 hz){
+    if(!rf_active.ops || !rf_active.ops->set_frequency) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->set_frequency(rf_active.self, hz);
+}
+
+rf_err rf_set_tx_power(f32 dbm){
+    if(!rf_active.ops || !rf_active.ops->set_tx_power) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->set_tx_power(rf_active.self, dbm);
+}
+
+rf_err rf_set_state(rf_state state){
+    if(!rf_active.ops || !rf_active.ops->set_state) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->set_state(rf_active.self, state);
+}
+
+rf_err rf_set_bandwidth(u32 hz){
+    if(!rf_active.ops || !rf_active.ops->set_bandwidth) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->set_bandwidth(rf_active.self, hz);
+}
+
+u32 rf_bandwidth_hz(void){
+    if(!rf_active.ops || !rf_active.ops->bandwidth_hz) return 0;
+    return rf_active.ops->bandwidth_hz(rf_active.self);
+}
+
+u32 rf_rx_bandwidth_hz(void){
+    if(!rf_active.ops || !rf_active.ops->rx_bandwidth_hz) return 0;
+    return rf_active.ops->rx_bandwidth_hz(rf_active.self);
+}
+
+rf_err rf_read_rssi(rf_rssi *out){
+    if(!rf_active.ops || !rf_active.ops->read_rssi) return RF_ERR_UNSUPPORTED;
+    return rf_active.ops->read_rssi(rf_active.self, out);
+}
+
+u32 rf_read_samples(i16 *out, u32 max_count){
+    if(!rf_active.ops || !rf_active.ops->read_samples) return 0;
+    return rf_active.ops->read_samples(rf_active.self, out, max_count);
+}
+
+u32 rf_write_samples(const i16 *in, u32 count){
+    if(!rf_active.ops || !rf_active.ops->write_samples) return 0;
+    return rf_active.ops->write_samples(rf_active.self, in, count);
+}
+
+bool8 rf_sample_clock(void){
+    if(!rf_active.ops || !rf_active.ops->sample_clock) return 0;
+    return rf_active.ops->sample_clock(rf_active.self);
 }
 
 #if defined(__cplusplus)

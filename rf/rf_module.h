@@ -1,9 +1,13 @@
-/* Generic RF module interface. Each module in rf/modules implements rf_module_ops.
+/* What an RF module has to provide. Each module in rf/modules implements rf_module_ops.
  * Only rf.h and the modules use this directly. Everything else calls rf.h.
- * A module advertises physical paths. A mode asks for one path.
- * Samples on FM_BASEBAND and CARRIER are signed deviation: ±32767 is ±deviation_hz.
- * RF_FM_COUNT_STEP is the quantizer (32768/64) so a mode can hit exact steps.
- * Define HT15_RF_MODULE_IMPLEMENTATION before including this in one source file. */
+ * Define HT15_RF_MODULE_IMPLEMENTATION before including this in one source file.
+ *
+ * What is where:
+ *   Shared types          errors, states, paths and the sample format
+ *   What a module can do  bands, power tables, limits
+ *   What it is given      the pins and buses, and what a mode asks for
+ *   The interface         the functions a module implements
+ *   Power helpers         turn the power asked for into a chip setting */
 
 #if !defined(HT15_RF_MODULE_H)
 #define HT15_RF_MODULE_H
@@ -14,7 +18,7 @@
 extern "C" {
 #endif
 
-#define RF_FM_COUNT_STEP 512
+/* ======== Shared types ======== */
 
 typedef enum {
     RF_OK = 0,
@@ -31,6 +35,7 @@ typedef enum {
     RF_STATE_TX,
 } rf_state;
 
+/* How a mode and a module exchange the signal. A module lists the ones it has, and a mode asks for one. */
 typedef enum {
     RF_PATH_NONE        = 0,
     RF_PATH_FM_BASEBAND = 1u << 0, /* instantaneous-frequency samples */
@@ -39,6 +44,19 @@ typedef enum {
     RF_PATH_CARRIER     = 1u << 3, /* keyed unmodulated carrier */
 } rf_path;
 
+/* Samples on FM_BASEBAND and CARRIER are signed deviation: ±32767 is the peak deviation.
+ * This is the step between two levels on the CC1200 (32768 / 64), so a mode can hit exact steps. */
+#define RF_FM_COUNT_STEP 512
+
+typedef struct {
+    f32 dbm;
+    bool8 valid;
+    bool8 carrier_sense;
+} rf_rssi;
+
+/* ======== What a module can do ======== */
+
+/* A frequency range. Both ends are included. */
 typedef struct {
     u32 lo_hz;
     u32 hi_hz;
@@ -65,8 +83,8 @@ typedef struct {
 
 typedef struct {
     c_str name;
-    u32 paths;
-    const rf_band *tx_bands;
+    u32 paths;               /* rf_path values, combined with | */
+    const rf_band *tx_bands; /* the module checks these itself */
     u8 tx_band_count;
     const rf_band *rx_bands;
     u8 rx_band_count;
@@ -75,20 +93,7 @@ typedef struct {
     u8 tx_power_count;
 } rf_caps;
 
-typedef struct {
-    rf_path path;
-    u32 sample_rate_hz;
-    u32 deviation_hz;    /* peak Hz that full-scale i16 represents. 0 = module default */
-    u32 bandwidth_hz;    /* used until rf_set_bandwidth picks another. 0 = module default */
-    u32 fm_audio_hz;     /* FM: highest audio frequency. The deviation is then bandwidth / 2 - this, and deviation_hz is not used.
-                          * 0 = bandwidth leaves the deviation alone and only sets what the chip has a control for */
-} rf_path_config;
-
-typedef struct {
-    f32 dbm;
-    bool8 valid;
-    bool8 carrier_sense;
-} rf_rssi;
+/* ======== What a module is given ======== */
 
 /* The connector a module plugs into. Every module gets the same one. */
 typedef struct {
@@ -112,27 +117,50 @@ typedef struct {
     u8 pin_gpio3;
 } rf_module_hw;
 
-/* What a module implements. Leave out an operation it does not have. */
+/* What a mode asks for. */
+typedef struct {
+    rf_path path;
+    u32 sample_rate_hz;
+    u32 deviation_hz;    /* peak Hz that full-scale i16 represents. 0 = module default */
+    u32 bandwidth_hz;    /* used until rf_set_bandwidth picks another. 0 = module default */
+    u32 fm_audio_hz;     /* FM: highest audio frequency. The deviation is then bandwidth / 2 - this, and deviation_hz is not used.
+                          * 0 = bandwidth leaves the deviation alone and only sets what the chip has a control for */
+} rf_path_config;
+
+/* ======== The interface ======== */
+
+/* self is the module's own state. Leave out an operation the module does not have, except init.
+ * Core 0 makes these calls during startup, and core 1 after that. Only get_caps can be called from either at any time. */
 typedef struct rf_module_ops {
-    rf_err (*init)(void *self, const rf_module_hw *hw);
-    const rf_caps *(*get_caps)(void *self);
-    rf_err (*configure)(void *self, const rf_path_config *cfg);
-    rf_err (*set_frequency)(void *self, u32 hz);
-    rf_err (*set_tx_power)(void *self, f32 dbm);
-    rf_err (*set_state)(void *self, rf_state state);
+    /* Startup and setup */
+    rf_err (*init)(void *self, const rf_module_hw *hw);             /* set up pins, reset the chip. Leaves it idle with the amp off. */
+    const rf_caps *(*get_caps)(void *self);                         /* must not touch the chip */
+    rf_err (*configure)(void *self, const rf_path_config *cfg);     /* set up a path for a mode. Leaves the chip idle. */
+
+    /* Tuning, power and state */
+    rf_err (*set_frequency)(void *self, u32 hz);                    /* keeps receiving or transmitting */
+    rf_err (*set_tx_power)(void *self, f32 dbm);                    /* at the antenna. The module limits it. */
+    rf_err (*set_state)(void *self, rf_state state);                /* refuses to transmit outside the transmit bands */
+
+    /* Bandwidth */
+    rf_err (*set_bandwidth)(void *self, u32 hz);                    /* 0 = the mode's own */
+    u32 (*bandwidth_hz)(void *self);                                /* the one asked for */
+    u32 (*rx_bandwidth_hz)(void *self);                             /* the receive filter the chip really uses */
+
+    /* Signal level and samples */
     rf_err (*read_rssi)(void *self, rf_rssi *out);
-    u32 (*read_samples)(void *self, i16 *out, u32 max_count);
-    u32 (*write_samples)(void *self, const i16 *in, u32 count);
-    bool8 (*sample_clock)(void *self); /* 1 = read_samples waits for the radio's own sample clock */
-    u32 (*rx_bandwidth_hz)(void *self);
-    rf_err (*set_bandwidth)(void *self, u32 hz);
-    u32 (*bandwidth_hz)(void *self);
+    u32 (*read_samples)(void *self, i16 *out, u32 max_count);       /* returns how many it wrote */
+    u32 (*write_samples)(void *self, const i16 *in, u32 count);     /* returns how many it took. Never waits. */
+    bool8 (*sample_clock)(void *self);                              /* 1 = read_samples waits for the radio's own sample clock */
 } rf_module_ops;
 
+/* A module: its functions and its state. */
 typedef struct {
     const rf_module_ops *ops;
     void *self;
 } rf_module;
+
+/* ======== Power helpers ======== */
 
 /**
  * @brief Find the power table for a frequency.
@@ -181,6 +209,8 @@ f32 rf_power_output_dbm(const rf_power_table *table, u32 hz, f32 drive_dbm);
 #endif
 
 #endif /* HT15_RF_MODULE_H */
+
+/* ======== Implementation ======== */
 
 #if defined(HT15_RF_MODULE_IMPLEMENTATION)
 #include <math.h>
