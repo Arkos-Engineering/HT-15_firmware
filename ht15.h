@@ -232,7 +232,6 @@ static void sd_init(){
 /* SPI1 is shared: display sets MOSI+SCK only. Flash reads need MISO too. */
 
 static void spi1_ensure_pins(void){
-    /* Shared bus: display_init normally spi_init's SPI1. If display is skipped, flash still needs the controller. */
     static bool8 spi1_started = 0;
     if(!spi1_started){
         spi_init(spi1, SPI1_BAUD);
