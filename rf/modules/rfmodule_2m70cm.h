@@ -27,25 +27,12 @@ extern "C" {
 
 /* Where transmitting is allowed. Checked against the center frequency. */
 static const rf_band rfmodule_2m70cm_tx_bands[] = {
-    /* US ham bands */
-    { 144u * MHZ, 148u * MHZ },
-    { 420u * MHZ, 450u * MHZ },
-    /* US business channels, 47 CFR 90.35. MURS is inside the first and fourth. */
-    { 150815000u, 151985000u },
-    { 152262500u, 152480000u },
-    { 152862500u, 153732500u },
-    { 154456250u, 154640000u },
-    { 157470000u, 157740000u },
-    { 158122500u, 158460000u },
-    { 159480000u, 160000000u }, /* the rule goes to 161.610, but the CC1200 has a gap from 160 to 164 MHz */
-    { 173203750u, 173396250u },
-    { 451006250u, 453018750u },
-    { 456006250u, 458018750u },
-    { 460650000u, 462537500u }, /* GMRS and FRS sit between this one and the next */
-    { 462737500u, 465000000u },
-    { 465650000u, 467537500u }, /* and here again */
-    { 467737500u, 470000000u },
+    { 144u * MHZ, 174u * MHZ }, /* 2M ham, MURS and VHF business */
+    { 420u * MHZ, 470u * MHZ }, /* 70CM ham and UHF business */
 };
+
+/* The CC1200 has no band between these two, so transmitting there is refused. 160 and 164 MHz themselves are fine. */
+static const rf_band rfmodule_2m70cm_tx_gap = { 160u * MHZ, 164u * MHZ };
 
 /* Where the chip can receive. There is no other limit. This lists what cc1200_set_frequency accepts. */
 static const rf_band rfmodule_2m70cm_rx_bands[] = {
@@ -74,8 +61,8 @@ static const rf_power_reading rfmodule_70cm_readings[] = {
     { 439u * MHZ,  5.0f, 1.26f },
 };
 
-/* Each table covers a ham band and the MURS and business channels near it. Those have no readings yet:
- * 150 to 174 MHz uses the 148 MHz gain, and all of 420 to 470 MHz uses the 439 MHz gain.
+/* One table per transmit band. Above 148 MHz there are no readings yet, so 148 to 174 MHz uses the 148 MHz gain.
+ * All of 420 to 470 MHz uses the 439 MHz gain.
  * 31 dBm is the most that has been measured on 70CM. On 2M the chip runs out of drive well before 30. */
 static const rf_power_table rfmodule_2m70cm_tx_power[] = {
     { .band = { 144u * MHZ, 174u * MHZ }, .min_dbm = 25.0f, .max_dbm = 30.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
@@ -262,7 +249,7 @@ static void rfmodule_set_amp(rfmodule_2m70cm_t *dev, bool8 enabled){
 /* ---- Bands and power ---- */
 
 /**
- * @brief True if hz is inside one of the transmit bands.
+ * @brief True if hz is inside one of the transmit bands and the chip has a band for it.
  *
  * Only checks the center frequency, not the edges of the signal.
  *
@@ -270,6 +257,7 @@ static void rfmodule_set_amp(rfmodule_2m70cm_t *dev, bool8 enabled){
  * @return    1 if transmitting is allowed there, 0 otherwise.
  */
 static bool8 rfmodule_can_tx(u32 hz){
+    if(hz > rfmodule_2m70cm_tx_gap.lo_hz && hz < rfmodule_2m70cm_tx_gap.hi_hz) return 0;
     ifor(i, array_size(rfmodule_2m70cm_tx_bands)){
         if(hz >= rfmodule_2m70cm_tx_bands[i].lo_hz && hz <= rfmodule_2m70cm_tx_bands[i].hi_hz) return 1;
     }
