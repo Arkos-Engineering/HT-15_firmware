@@ -2,7 +2,8 @@
  * Only rf.h and the modules use this directly. Everything else calls rf.h.
  * A module advertises physical paths. A mode asks for one path.
  * Samples on FM_BASEBAND and CARRIER are signed deviation: ±32767 is ±deviation_hz.
- * RF_FM_COUNT_STEP is the quantizer (32768/64) so a mode can hit exact steps. */
+ * RF_FM_COUNT_STEP is the quantizer (32768/64) so a mode can hit exact steps.
+ * Define HT15_RF_MODULE_IMPLEMENTATION before including this in one source file. */
 
 #if !defined(HT15_RF_MODULE_H)
 #define HT15_RF_MODULE_H
@@ -43,6 +44,25 @@ typedef struct {
     u32 hi_hz;
 } rf_band;
 
+/* One power meter reading: at hz, with the radio chip set to drive_dbm, the meter showed output_w. */
+typedef struct {
+    u32 hz;
+    f32 drive_dbm;
+    f32 output_w;
+} rf_power_reading;
+
+/* Output power correction for one band. It turns the power asked for into the chip setting that gives it.
+ * Readings can be in any order. Take them at one level and several frequencies, at one frequency and several levels, or both.
+ * The gain (output minus drive) is interpolated between readings. Past the last one, the nearest gain is used. */
+typedef struct {
+    rf_band band;
+    f32 min_dbm;       /* lowest and highest output allowed */
+    f32 max_dbm;
+    f32 drive_max_dbm; /* highest setting of the radio chip */
+    const rf_power_reading *readings;
+    u8 reading_count;
+} rf_power_table;
+
 typedef struct {
     c_str name;
     u32 paths;
@@ -51,8 +71,8 @@ typedef struct {
     const rf_band *rx_bands;
     u8 rx_band_count;
     u32 max_sample_rate_hz;
-    f32 tx_dbm_min;
-    f32 tx_dbm_max;
+    const rf_power_table *tx_power;
+    u8 tx_power_count;
 } rf_caps;
 
 typedef struct {
@@ -114,8 +134,147 @@ typedef struct {
     void *self;
 } rf_module;
 
+/**
+ * @brief Find the power table for a frequency.
+ *
+ * @param caps  The module's limits, or null.
+ * @param hz    Center frequency in Hz.
+ * @return      The table whose band has hz in it, or null if none does.
+ */
+const rf_power_table *rf_power_find(const rf_caps *caps, u32 hz);
+
+/**
+ * @brief Work out the highest output power at a frequency.
+ *
+ * This is the table's max_dbm, or less if the chip runs out of drive first.
+ *
+ * @param table  Power table for hz.
+ * @param hz     Center frequency in Hz.
+ * @return       Output in dBm.
+ */
+f32 rf_power_max_dbm(const rf_power_table *table, u32 hz);
+
+/**
+ * @brief Turn the output power wanted into the chip setting that gives it.
+ *
+ * Output is limited to the table's range, and to what the chip can drive.
+ *
+ * @param table       Power table for hz.
+ * @param hz          Center frequency in Hz.
+ * @param output_dbm  Output wanted in dBm.
+ * @return            Chip setting in dBm.
+ */
+f32 rf_power_drive_dbm(const rf_power_table *table, u32 hz, f32 output_dbm);
+
+/**
+ * @brief Turn a chip setting into the output power it gives.
+ *
+ * @param table      Power table for hz.
+ * @param hz         Center frequency in Hz.
+ * @param drive_dbm  Chip setting in dBm.
+ * @return           Expected output in dBm.
+ */
+f32 rf_power_output_dbm(const rf_power_table *table, u32 hz, f32 drive_dbm);
+
 #if defined(__cplusplus)
 }
 #endif
 
 #endif /* HT15_RF_MODULE_H */
+
+#if defined(HT15_RF_MODULE_IMPLEMENTATION)
+#include <math.h>
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
+/**
+ * @brief Interpolate between two points. Gives y0 if both are at the same x.
+ */
+static f32 rf_power_lerp(f32 x, f32 x0, f32 y0, f32 x1, f32 y1){
+    return x1 == x0 ? y0 : y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+}
+
+/**
+ * @brief Work out the gain from the readings taken at one exact frequency.
+ *
+ * @param table     Power table.
+ * @param hz        Frequency of at least one reading.
+ * @param dbm       Level to look up.
+ * @param by_drive  1 if dbm is the chip setting, 0 if it is the output.
+ * @return          Gain in dB.
+ */
+static f32 rf_power_gain_at(const rf_power_table *table, u32 hz, f32 dbm, bool8 by_drive){
+    bool8 has_lo = 0, has_hi = 0;
+    f32 lo = 0.0f, hi = 0.0f, lo_gain = 0.0f, hi_gain = 0.0f;
+    ifor(i, table->reading_count){
+        const rf_power_reading *r = &table->readings[i];
+        if(r->hz != hz) continue;
+        f32 output_dbm = 10.0f * log10f(r->output_w * 1000.0f);
+        f32 level = by_drive ? r->drive_dbm : output_dbm;
+        f32 gain = output_dbm - r->drive_dbm;
+        if(level <= dbm && (!has_lo || level > lo)){ has_lo = 1; lo = level; lo_gain = gain; }
+        if(level >= dbm && (!has_hi || level < hi)){ has_hi = 1; hi = level; hi_gain = gain; }
+    }
+    if(!has_lo) return hi_gain;
+    if(!has_hi) return lo_gain;
+    return rf_power_lerp(dbm, lo, lo_gain, hi, hi_gain);
+}
+
+/**
+ * @brief Work out the gain at any frequency and level.
+ *
+ * Uses the nearest frequencies with readings, one below hz and one above.
+ *
+ * @param table     Power table.
+ * @param hz        Center frequency in Hz.
+ * @param dbm       Level to look up.
+ * @param by_drive  1 if dbm is the chip setting, 0 if it is the output.
+ * @return          Gain in dB.
+ */
+static f32 rf_power_gain(const rf_power_table *table, u32 hz, f32 dbm, bool8 by_drive){
+    u32 lo_hz = 0, hi_hz = 0;
+    ifor(i, table->reading_count){
+        u32 at = table->readings[i].hz;
+        if(at <= hz && at > lo_hz) lo_hz = at;
+        if(at >= hz && (!hi_hz || at < hi_hz)) hi_hz = at;
+    }
+    if(!lo_hz) lo_hz = hi_hz;
+    if(!hi_hz) hi_hz = lo_hz;
+    return rf_power_lerp((f32)hz, (f32)lo_hz, rf_power_gain_at(table, lo_hz, dbm, by_drive),
+        (f32)hi_hz, rf_power_gain_at(table, hi_hz, dbm, by_drive));
+}
+
+const rf_power_table *rf_power_find(const rf_caps *caps, u32 hz){
+    if(!caps) return 0;
+    ifor(i, caps->tx_power_count){
+        const rf_power_table *table = &caps->tx_power[i];
+        if(table->reading_count && hz >= table->band.lo_hz && hz <= table->band.hi_hz) return table;
+    }
+    return 0;
+}
+
+f32 rf_power_output_dbm(const rf_power_table *table, u32 hz, f32 drive_dbm){
+    return drive_dbm + rf_power_gain(table, hz, drive_dbm, 1);
+}
+
+f32 rf_power_max_dbm(const rf_power_table *table, u32 hz){
+    f32 chip_max = rf_power_output_dbm(table, hz, table->drive_max_dbm);
+    return chip_max < table->max_dbm ? chip_max : table->max_dbm;
+}
+
+f32 rf_power_drive_dbm(const rf_power_table *table, u32 hz, f32 output_dbm){
+    f32 max_dbm = rf_power_max_dbm(table, hz);
+    f32 drive_dbm;
+    if(output_dbm < table->min_dbm) output_dbm = table->min_dbm;
+    if(output_dbm > max_dbm) output_dbm = max_dbm;
+    drive_dbm = output_dbm - rf_power_gain(table, hz, output_dbm, 0);
+    return drive_dbm < table->drive_max_dbm ? drive_dbm : table->drive_max_dbm;
+}
+
+#if defined(__cplusplus)
+}
+#endif
+
+#endif /* HT15_RF_MODULE_IMPLEMENTATION */

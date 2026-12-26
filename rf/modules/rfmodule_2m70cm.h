@@ -87,6 +87,29 @@ static const rf_band rfmodule_2m70cm_tx_bands[] = {
     { 467737500u, 470000000u },
 };
 
+#define RFMODULE_DRIVE_MAX_DBM 14.0f /* highest setting cc1200_set_output_level takes */
+
+/* Power meter readings into a dummy load. To add one, transmit and copy "drive" from the serial log and the watts from the meter. */
+static const rf_power_reading rfmodule_2m_readings[] = {
+    /* frequency   drive    meter */
+    { 144u * MHZ, 10.0f, 0.11f },
+    { 148u * MHZ, 10.0f, 0.15f },
+};
+static const rf_power_reading rfmodule_70cm_readings[] = {
+    { 439u * MHZ, -1.0f, 0.42f },
+    { 439u * MHZ,  5.0f, 1.26f },
+};
+
+/* Each table covers a ham band and the MURS and business channels near it. Those have no readings yet:
+ * 150 to 174 MHz uses the 148 MHz gain, and all of 420 to 470 MHz uses the 439 MHz gain.
+ * 31 dBm is the most that has been measured on 70CM. On 2M the chip runs out of drive well before 30. */
+static const rf_power_table rfmodule_2m70cm_tx_power[] = {
+    { .band = { 144u * MHZ, 174u * MHZ }, .min_dbm = 25.0f, .max_dbm = 30.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
+      .readings = rfmodule_2m_readings, .reading_count = (u8)array_size(rfmodule_2m_readings) },
+    { .band = { 420u * MHZ, 470u * MHZ }, .min_dbm = 25.0f, .max_dbm = 31.0f, .drive_max_dbm = RFMODULE_DRIVE_MAX_DBM,
+      .readings = rfmodule_70cm_readings, .reading_count = (u8)array_size(rfmodule_70cm_readings) },
+};
+
 /* Receive has no limit of its own. This lists what cc1200_set_frequency accepts. */
 static const rf_band rfmodule_2m70cm_rx_bands[] = {
     { 136700u * KHZ, 162u * MHZ },
@@ -135,13 +158,30 @@ static void rfmodule_set_amp(rfmodule_2m70cm_t *dev, bool8 enabled){
     gpio_put(dev->config.pin_gpio1, enabled ? 0 : 1);
 }
 
-/* Radiated power through the module amp. Clamp is the limit that keeps the PA alive. */
+static const rf_caps *rfmodule_get_caps(void *self);
+
+/**
+ * @brief Set the chip's output for the power asked for at this frequency.
+ *
+ * Uses the power table for the band, which also holds the limits that keep
+ * the amp alive. Prints what was asked for, what to expect and the drive, and
+ * says so if a limit changed the power. The chip moves in 0.5 dB steps.
+ *
+ * @param dev  Module state, already tuned to the transmit frequency.
+ */
 static void rfmodule_program_power(rfmodule_2m70cm_t *dev){
-    f32 amp_gain_db = 41.0f;
-    f32 corrected_dbm = dev->tx_dbm;
-    if(corrected_dbm > 30.0f) corrected_dbm = 30.0f;
-    else if(corrected_dbm < 25.0f) corrected_dbm = 25.0f;
-    cc1200_set_output_level(&dev->radio, corrected_dbm - amp_gain_db);
+    u32 hz = dev->radio.current_frequency;
+    const rf_power_table *table = rf_power_find(rfmodule_get_caps(dev), hz);
+    if(!table){
+        cc1200_set_output_level(&dev->radio, -16.0f);
+        printf("RF TX power: no table for %lu kHz, using the lowest\n", (unsigned long)(hz / KHZ));
+        return;
+    }
+    f32 drive_dbm = cc1200_set_output_level(&dev->radio, rf_power_drive_dbm(table, hz, dev->tx_dbm));
+    bool8 limited = dev->tx_dbm < table->min_dbm || dev->tx_dbm > rf_power_max_dbm(table, hz);
+    printf("RF TX power %lu kHz: asked %.1f dBm, expect %.1f dBm, drive %.1f dBm%s\n",
+        (unsigned long)(hz / KHZ), (double)dev->tx_dbm, (double)rf_power_output_dbm(table, hz, drive_dbm),
+        (double)drive_dbm, limited ? " (LIMITED)" : "");
 }
 
 #define RFMODULE_TX_OVERSAMPLE 4u /* CFM codes sent per audio sample */
@@ -609,8 +649,8 @@ static const rf_caps *rfmodule_get_caps(void *self){
         .rx_bands = rfmodule_2m70cm_rx_bands,
         .rx_band_count = (u8)array_size(rfmodule_2m70cm_rx_bands),
         .max_sample_rate_hz = 625000, /* CFM upsampler x1 against the 40 MHz clock */
-        .tx_dbm_min = 25.0f,
-        .tx_dbm_max = 30.0f,
+        .tx_power = rfmodule_2m70cm_tx_power,
+        .tx_power_count = (u8)array_size(rfmodule_2m70cm_tx_power),
     };
     return &caps;
 }
@@ -632,6 +672,7 @@ static rf_err rfmodule_configure(void *self, const rf_path_config *cfg){
  * @brief Tune the chip, then go back to receiving or transmitting.
  *
  * Stops the transmit interrupt first, because it uses the same SPI bus.
+ * While transmitting, also sets the power again for the new frequency.
  *
  * @param self  Module state.
  * @param hz    Center frequency in Hz.
@@ -650,6 +691,7 @@ static rf_err rfmodule_set_frequency(void *self, u32 hz){
         cc1200_enter_rx(&dev->radio);
         rfmodule_rx_start(dev);
     } else if(tuned && rfmodule_baseband_path(dev->active_path) && dev->radio_state == RF_STATE_TX){
+        rfmodule_program_power(dev);
         cc1200_enter_tx(&dev->radio);
     }
     if(tx_audio) rfmodule_tx_start(dev);

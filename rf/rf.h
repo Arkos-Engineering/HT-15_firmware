@@ -91,11 +91,25 @@ rf_err rf_set_frequency(u32 hz);
 /**
  * @brief Set the transmit power. Applies right away if transmitting.
  *
- * @param dbm  Power at the module output in dBm. The module clamps it to the
- *             range in rf_get_caps.
+ * The module limits it to what the band allows and the chip can reach, and
+ * prints the result on the serial port. rf_max_tx_dbm gives the upper limit.
+ *
+ * @param dbm  Power at the module output in dBm.
  * @return     RF_OK, or RF_ERR_UNSUPPORTED.
  */
 rf_err rf_set_tx_power(f32 dbm);
+
+/**
+ * @brief Report the highest transmit power at a frequency.
+ *
+ * Comes from the power readings in the module. Does not touch the chip, so
+ * either core can call it at any time after rf_init. Does not check that
+ * transmitting is allowed there.
+ *
+ * @param hz  Center frequency in Hz.
+ * @return    Power in dBm, or -128 if the module has no readings for that band.
+ */
+f32 rf_max_tx_dbm(u32 hz);
 
 /**
  * @brief Switch between idle, receive and transmit.
@@ -197,6 +211,10 @@ u32 rf_rx_bandwidth_hz(void);
 
 #if defined(HT15_RF_IMPLEMENTATION)
 
+#define HT15_RF_MODULE_IMPLEMENTATION
+#include "rf/rf_module.h"
+#undef HT15_RF_MODULE_IMPLEMENTATION /* the module below includes it again */
+
 #define RFMODULE_2M70CM_IMPLEMENTATION
 #include "rf/modules/rfmodule_2m70cm.h"
 
@@ -266,6 +284,11 @@ rf_err rf_set_frequency(u32 hz){
 rf_err rf_set_tx_power(f32 dbm){
     if(!rf_active.ops || !rf_active.ops->set_tx_power) return RF_ERR_UNSUPPORTED;
     return rf_active.ops->set_tx_power(rf_active.self, dbm);
+}
+
+f32 rf_max_tx_dbm(u32 hz){
+    const rf_power_table *table = rf_power_find(rf_get_caps(), hz);
+    return table ? rf_power_max_dbm(table, hz) : -128.0f;
 }
 
 rf_err rf_set_state(rf_state state){
