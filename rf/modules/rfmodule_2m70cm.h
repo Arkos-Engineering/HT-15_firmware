@@ -104,12 +104,12 @@ static const rfmodule_2m70cm_register rfmodule_2m70cm_raw_sample_registers[] = {
     { CC1200_REG_IF_MIX_CFG,      0x1C }, /* intermediate frequency: 40 MHz / (filter decimation x 8) */
     { CC1200_REG_DCFILT_CFG,      0x5D }, /* DC offset set by hand, not tracked */
     { CC1200_REG_IQIC,            0xCB }, /* image rejection on */
-    /* Receive gain (AGC) */
-    { CC1200_REG_AGC_REF,         0x20 }, /* target level after the channel filter, dB */
+    /* Receive gain (AGC). The gain limits are steps in the chip's table: 0 is the most gain, 17 the least. */
+    { CC1200_REG_AGC_REF,         0x36 }, /* target level after the channel filter, dB. TI's rule gives at least 0x31 for 17 kHz. */
     { CC1200_REG_AGC_GAIN_ADJUST, 0x00 }, /* RSSI offset. 0, because the driver adds its own. */
     { CC1200_REG_AGC_CS_THR,      0x0A }, /* carrier sense threshold, dB */
-    { CC1200_REG_AGC_CFG3,        0x83 }, /* never freeze the gain. Low 5 bits: AGC_MIN_GAIN, 0 to 17. */
-    { CC1200_REG_AGC_CFG2,        0x0C }, /* best linearity. Low 5 bits: AGC_MAX_GAIN, 0 to 17. */
+    { CC1200_REG_AGC_CFG3,        0x91 }, /* never freeze the gain. Low 5 bits: least gain, step 17, about -21 dB. */
+    { CC1200_REG_AGC_CFG2,        0x00 }, /* best linearity. Low 5 bits: most gain, step 0, about 39 dB. */
     { CC1200_REG_AGC_CFG1,        0x51 }, /* average over 32 samples */
     { CC1200_REG_AGC_CFG0,        0x87 }, /* 7 dB hysteresis, up to 60 dB per change */
     /* Not used on this path */
