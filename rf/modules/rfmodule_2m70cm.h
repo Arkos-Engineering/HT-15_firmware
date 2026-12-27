@@ -185,7 +185,8 @@ typedef struct {
     rf_state radio_state;
     f32 tx_dbm;
     u32 bandwidth_hz; /* 0 = use the one the mode asked for */
-    bool8 announced;
+    f32 tx_drive_dbm; /* these two are only for the line printed after each transmission */
+    bool8 tx_limited;
     rfmodule_2m70cm_tx_audio tx;
     bool8 rx_clocked;
     u8 rx_missed;
@@ -270,8 +271,8 @@ static bool8 rfmodule_2m70cm_can_tx(u32 hz){
  * @brief Set the chip's output for the power asked for at this frequency.
  *
  * Uses the power table for the band, which also holds the limits that keep
- * the amp alive. Prints what was asked for, what to expect and the drive, and
- * says so if a limit changed the power. The chip moves in 0.5 dB steps.
+ * the amp alive. The chip moves in 0.5 dB steps. Prints only if there is no
+ * table for the frequency.
  *
  * @param dev  Module state, already tuned to the transmit frequency.
  */
@@ -279,15 +280,13 @@ static void rfmodule_2m70cm_program_power(rfmodule_2m70cm_t *dev){
     u32 hz = dev->radio.current_frequency;
     const rf_power_table *table = rf_power_find(&rfmodule_2m70cm_caps, hz);
     if(!table){
-        cc1200_set_output_level(&dev->radio, RFMODULE_2M70CM_DRIVE_MIN_DBM);
+        dev->tx_drive_dbm = cc1200_set_output_level(&dev->radio, RFMODULE_2M70CM_DRIVE_MIN_DBM);
+        dev->tx_limited = 1;
         printf("RF TX power: no table for %lu kHz, using the lowest\n", (unsigned long)(hz / KHZ));
         return;
     }
-    f32 drive_dbm = cc1200_set_output_level(&dev->radio, rf_power_drive_dbm(table, hz, dev->tx_dbm));
-    bool8 limited = dev->tx_dbm < table->min_dbm || dev->tx_dbm > rf_power_max_dbm(table, hz);
-    printf("RF TX power %lu kHz: asked %.1f dBm, expect %.1f dBm, drive %.1f dBm%s\n",
-        (unsigned long)(hz / KHZ), (double)dev->tx_dbm, (double)rf_power_output_dbm(table, hz, drive_dbm),
-        (double)drive_dbm, limited ? " (LIMITED)" : "");
+    dev->tx_drive_dbm = cc1200_set_output_level(&dev->radio, rf_power_drive_dbm(table, hz, dev->tx_dbm));
+    dev->tx_limited = dev->tx_dbm < table->min_dbm || dev->tx_dbm > rf_power_max_dbm(table, hz);
 }
 
 /* ---- Bandwidth and sample rate ---- */
@@ -581,8 +580,7 @@ static void rfmodule_2m70cm_tx_start(rfmodule_2m70cm_t *dev){
 /**
  * @brief End transmit audio and free the SPI bus for other calls.
  *
- * Prints which clock was used and how many gaps there were. Does nothing if
- * transmit audio is not running.
+ * Does nothing if transmit audio is not running.
  *
  * @param dev  Module state.
  */
@@ -590,7 +588,6 @@ static void rfmodule_2m70cm_tx_stop(rfmodule_2m70cm_t *dev){
     if(rfmodule_2m70cm_tx_dev != dev) return;
     rfmodule_2m70cm_tx_irq_enable(dev, 0);
     rfmodule_2m70cm_tx_dev = 0;
-    printf("RF TX clock=%s gaps=%lu\n", dev->tx.clocked ? "radio" : "timer", (unsigned long)dev->tx.gaps);
     dev->tx.clocked = 0;
 }
 
@@ -743,7 +740,6 @@ static rf_err rfmodule_2m70cm_init(void *self, const rf_module_hw *hw){
     dev->bandwidth_hz = 0;
     dev->active_path = RF_PATH_NONE;
     dev->radio_state = RF_STATE_IDLE;
-    dev->announced = 0;
     dev->rx_clocked = 0;
     dev->radio.bus.ctx = dev;
     dev->radio.bus.transfer = rfmodule_2m70cm_spi_transfer;
@@ -822,16 +818,6 @@ static rf_err rfmodule_2m70cm_set_tx_power(void *self, f32 dbm){
     return RF_OK;
 }
 
-static void rfmodule_2m70cm_announce(rfmodule_2m70cm_t *dev){
-    if(dev->announced) return;
-    dev->announced = 1;
-    printf("RF RX ready @ %lu kHz (rxBW=%lu Hz, IFMIX=%02X M0=%02X)\n",
-        (unsigned long)(dev->radio.current_frequency / KHZ),
-        (unsigned long)dev->radio.current_rx_chan_bw_hz,
-        cc1200_read_register(&dev->radio, CC1200_REG_IF_MIX_CFG),
-        cc1200_read_register(&dev->radio, CC1200_REG_MDMCFG0));
-}
-
 /**
  * @brief Stop receiving or transmitting, with the amp off.
  */
@@ -853,7 +839,6 @@ static void rfmodule_2m70cm_enter_rx(rfmodule_2m70cm_t *dev){
     cc1200_enter_rx(radio);
     dev->radio_state = RF_STATE_RX;
     rfmodule_2m70cm_rx_start(dev);
-    rfmodule_2m70cm_announce(dev);
 }
 
 /**
@@ -877,6 +862,9 @@ static void rfmodule_2m70cm_enter_tx(rfmodule_2m70cm_t *dev){
 /**
  * @brief Switch between idle, receive and transmit.
  *
+ * Prints one line at the end of each transmission: the chip's drive, whether a
+ * limit changed the power, the clock used and the gaps in the audio.
+ *
  * @param self   Module state.
  * @param state  State to go to.
  * @return       RF_OK, or RF_ERR_PARAM if no path is configured, or if the
@@ -885,7 +873,12 @@ static void rfmodule_2m70cm_enter_tx(rfmodule_2m70cm_t *dev){
 static rf_err rfmodule_2m70cm_set_state(void *self, rf_state state){
     rfmodule_2m70cm_t *dev = self;
     if(!dev) return RF_ERR_PARAM;
+    bool8 clocked = dev->tx.clocked;
     rfmodule_2m70cm_tx_stop(dev);
+    if(dev->radio_state == RF_STATE_TX){
+        printf("RF TX drive=%.1f dBm%s clock=%s gaps=%lu\n", (double)dev->tx_drive_dbm, dev->tx_limited ? " (LIMITED)" : "",
+            clocked ? "radio" : "timer", dev->active_path == RF_PATH_FM_BASEBAND ? (unsigned long)dev->tx.gaps : 0ul);
+    }
     if(state == RF_STATE_IDLE){
         rfmodule_2m70cm_enter_idle(dev);
         return RF_OK;

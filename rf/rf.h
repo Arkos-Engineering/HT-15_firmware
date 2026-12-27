@@ -320,7 +320,6 @@ static bool8 rf_start_mode(const ht_mode *mode){
     rf_set_state(RF_STATE_RX);
     rf_io.squelch_open = 0;
     rf_io.active_mode = mode;
-    printf("RF mode %s\n", mode->name);
     return 1;
 }
 
