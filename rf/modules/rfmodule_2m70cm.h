@@ -863,7 +863,11 @@ static void rfmodule_2m70cm_enter_tx(rfmodule_2m70cm_t *dev){
  * @brief Switch between idle, receive and transmit.
  *
  * Prints one line at the end of each transmission: the chip's drive, whether a
- * limit changed the power, the clock used and the gaps in the audio.
+ * limit changed the power, the clock used, the gaps in the audio and three
+ * chip registers, read while it should still be transmitting:
+ * state  MARCSTATE. 13 = transmitting.
+ * lock   1 = the frequency is locked.
+ * pa     PA_CFG1, the power setting. 5F = -2 dBm. 7F = the chip has reset.
  *
  * @param self   Module state.
  * @param state  State to go to.
@@ -876,8 +880,13 @@ static rf_err rfmodule_2m70cm_set_state(void *self, rf_state state){
     bool8 clocked = dev->tx.clocked;
     rfmodule_2m70cm_tx_stop(dev);
     if(dev->radio_state == RF_STATE_TX){
-        printf("RF TX drive=%.1f dBm%s clock=%s gaps=%lu\n", (double)dev->tx_drive_dbm, dev->tx_limited ? " (LIMITED)" : "",
-            clocked ? "radio" : "timer", dev->active_path == RF_PATH_FM_BASEBAND ? (unsigned long)dev->tx.gaps : 0ul);
+        /* The transmit interrupt is off by now, so these reads can't disturb the audio. */
+        u8 marc = cc1200_read_register(&dev->radio, CC1200_REG_MARCSTATE) & 0x1F;
+        u8 lock = cc1200_read_register(&dev->radio, CC1200_REG_FSCAL_CTRL) & 0x01;
+        u8 pa = cc1200_read_register(&dev->radio, CC1200_REG_PA_CFG1);
+        printf("RF TX drive=%.1f dBm%s clock=%s gaps=%lu state=%02X lock=%u pa=%02X\n", (double)dev->tx_drive_dbm,
+            dev->tx_limited ? " (LIMITED)" : "", clocked ? "radio" : "timer",
+            dev->active_path == RF_PATH_FM_BASEBAND ? (unsigned long)dev->tx.gaps : 0ul, marc, lock, pa);
     }
     if(state == RF_STATE_IDLE){
         rfmodule_2m70cm_enter_idle(dev);
