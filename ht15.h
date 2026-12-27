@@ -882,21 +882,6 @@ static void ht_handle_radio_input(void){
     rf_io.ptt = (key_states[key_ptt] == key_state_pressed) || audio_get_headset_ptt();
 }
 
-/**
- * @brief Print what the receiver is doing, every five seconds.
- */
-static void ht_log_receive(void){
-    static u32 last_us = 0;
-    u32 now_us = time_us_32();
-    if(rf_io.transmitting || now_us - last_us < 5000000u) return;
-    last_us = now_us;
-    printf("RX RSSI=%d dBm cs=%u sq=%u cfm=%d rxBW=%lu %s clock=%s\n",
-        (int)rf_io.rssi_dbm, (unsigned)rf_io.carrier_sense, (unsigned)rf_io.squelch_open,
-        rf_io.rf_in ? *rf_io.rf_in / RF_FM_COUNT_STEP : 0, (unsigned long)rf_io.rx_filter_hz,
-        rf_io.active_mode ? rf_io.active_mode->name : "?",
-        rf_io.radio_clock ? "radio" : "timer");
-}
-
 HT15_EXPORT bool8 ht15_run(void){
     /*TODO: we probably want this in initalize so that we can put radio metadata that can passed down to side loaded modules*/
     ht_state ht = {0};
@@ -1024,7 +1009,6 @@ HT15_EXPORT bool8 ht15_run(void){
                 }
             }
         }
-        ht_log_receive();
         gpio_put(pin_led_status, led_status_value);
         cycle += 1;
         //control loop timing, track slowest loop time and rolling average for performance monitoring

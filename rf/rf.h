@@ -378,11 +378,7 @@ void rf_update(void){
 static void rf_check_signal(void){
     const ht_mode *mode = rf_io.active_mode;
     rf_rssi rssi = {0};
-    if(rf_read_rssi(&rssi) == RF_OK){
-        rf_io.carrier_sense = rssi.carrier_sense;
-        if(rssi.valid) rf_io.rssi_dbm = (f32)(i16)rssi.dbm; /* whole dBm, like the thresholds */
-    }
-    rf_io.rx_filter_hz = rf_rx_bandwidth_hz();
+    if(rf_read_rssi(&rssi) == RF_OK && rssi.valid) rf_io.rssi_dbm = (f32)(i16)rssi.dbm; /* whole dBm, like the thresholds */
     if(mode) rf_io.squelch_open = ht_mode_squelch(mode, rf_mode_mem, &rf_io);
 }
 

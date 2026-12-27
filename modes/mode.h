@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define HT_MODE_ABI_VERSION 2u
+#define HT_MODE_ABI_VERSION 3u
 
 struct ht_mode;
 
@@ -31,10 +31,8 @@ typedef struct {
     const struct ht_mode *volatile active_mode; /* differs from mode if that one did not start */
     volatile bool8 transmitting;                /* stays 0 if PTT was refused */
     volatile bool8 squelch_open;                /* the last answer from the mode's squelch */
-    volatile bool8 carrier_sense;
     volatile bool8 radio_clock;                 /* 1 = the radio's own sample clock sets the pace */
     volatile f32 rssi_dbm;
-    volatile u32 rx_filter_hz;
 
     /* The block of samples being processed. Radio core only. */
     const i16 *rf_in;
