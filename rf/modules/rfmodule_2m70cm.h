@@ -65,9 +65,9 @@ static const rf_power_reading rfmodule_2m70cm_70cm_readings[] = {
  * All of 420 to 470 MHz uses the 439 MHz gain.
  * 31 dBm is the most that has been measured on 70CM. On 2M the chip runs out of drive well before 30. */
 static const rf_power_table rfmodule_2m70cm_tx_power[] = {
-    { .band = { 144u * MHZ, 174u * MHZ }, .min_dbm = 25.0f, .max_dbm = 30.0f, .drive_max_dbm = RFMODULE_2M70CM_DRIVE_MAX_DBM,
+    { .band = { 144u * MHZ, 174u * MHZ }, .min_dbm = 20.0f, .max_dbm = 30.0f, .drive_max_dbm = RFMODULE_2M70CM_DRIVE_MAX_DBM,
       .readings = rfmodule_2m70cm_2m_readings, .reading_count = (u8)array_size(rfmodule_2m70cm_2m_readings) },
-    { .band = { 420u * MHZ, 470u * MHZ }, .min_dbm = 25.0f, .max_dbm = 31.0f, .drive_max_dbm = RFMODULE_2M70CM_DRIVE_MAX_DBM,
+    { .band = { 420u * MHZ, 470u * MHZ }, .min_dbm = 20.0f, .max_dbm = 31.0f, .drive_max_dbm = RFMODULE_2M70CM_DRIVE_MAX_DBM,
       .readings = rfmodule_2m70cm_70cm_readings, .reading_count = (u8)array_size(rfmodule_2m70cm_70cm_readings) },
 };
 

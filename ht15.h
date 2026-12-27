@@ -186,7 +186,7 @@ static void ht_rf_init(void){
     }
     rf_io.mode = ht_modes[0];
     rf_io.frequency_hz = 439 * MHZ;
-    rf_io.tx_dbm = 25.0f;
+    rf_io.tx_dbm = 20.0f; /* 100 mW */
     rf_update();
     if(!rf_io.active_mode){
         printf("Error starting FM mode\n");
